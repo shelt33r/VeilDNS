@@ -1,8 +1,5 @@
-<p align="center">
-  <img src=".github/assets/icon.png" width="96" height="96" alt="VeilDNS" />
-</p>
-
 # VeilDNS
+![VeilDNS](.github/assets/header.png)
 
 [Русский](README.md) | **English**
 
