@@ -10,7 +10,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -83,15 +83,17 @@ fun StaticAmbientBackdrop(active: Boolean) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0D0D0F))
-            .background(
-                Brush.radialGradient(
+            .drawWithCache {
+                val brush = Brush.radialGradient(
                     colors = listOf(glowColor, Color.Transparent),
-                    center = Offset(540f, 360f),
-                    radius = 900f
+                    center = Offset(size.width * 0.5f, size.height * 0.22f),
+                    radius = size.maxDimension * 0.55f
                 )
-            )
-            .blur(48.dp)
+                onDrawBehind {
+                    drawRect(Color(0xFF0D0D0F))
+                    drawRect(brush)
+                }
+            }
     )
 }
 
