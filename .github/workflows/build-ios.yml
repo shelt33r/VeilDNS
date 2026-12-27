@@ -1,0 +1,126 @@
+name: Build iOS IPA
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Optional release CFBundleShortVersionString (e.g. 1.0.0). Leave empty for auto CI version.'
+        required: false
+        default: ''
+      build_number:
+        description: 'Optional release CFBundleVersion (integer). Leave empty for GITHUB_RUN_NUMBER.'
+        required: false
+        default: ''
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and run DnsCore C++17 unit tests
+        run: |
+          clang++ -std=c++17 -Wall -Wextra -Werror \
+            -IDnsCore/include \
+            DnsCore/src/*.cpp \
+            DnsCore/tests/test_dnscore.cpp \
+            -o test_dnscore
+          ./test_dnscore
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Resolve iOS build version
+        env:
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_BUILD_NUMBER: ${{ github.event.inputs.build_number }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
+          TRIMMED_BUILD=$(printf '%s' "$INPUT_BUILD_NUMBER" | tr -d '[:space:]')
+          TRIMMED_VERSION=$(printf '%s' "$INPUT_VERSION_NAME" | tr -d '[:space:]')
+
+          BUILD_NUMBER="${TRIMMED_BUILD:-$RUN_NUM}"
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG_VERSION="${REF_NAME#v}"
+            SHORT_VERSION="$TAG_VERSION"
+            DISPLAY_VERSION="$TAG_VERSION"
+          elif [ -n "$TRIMMED_VERSION" ]; then
+            SHORT_VERSION="$TRIMMED_VERSION"
+            DISPLAY_VERSION="$TRIMMED_VERSION"
+          else
+            SHORT_VERSION="1.0.${RUN_NUM}"
+            DISPLAY_VERSION="1.0.${RUN_NUM}-${SHORT_SHA}"
+          fi
+
+          echo "VEILDNS_SHORT_VERSION=$SHORT_VERSION" >> "$GITHUB_ENV"
+          echo "VEILDNS_BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "VEILDNS_DISPLAY_VERSION=$DISPLAY_VERSION" >> "$GITHUB_ENV"
+          echo "VEILDNS_SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" ios/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" ios/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :VeilDNSDisplayVersion $DISPLAY_VERSION" ios/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" ios/Tunnel/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" ios/Tunnel/Info.plist
+          echo "Resolved iOS version: short=$SHORT_VERSION build=$BUILD_NUMBER display=$DISPLAY_VERSION"
+
+      - name: Generate Xcode project
+        run: |
+          cd ios
+          xcodegen generate
+
+      - name: Build unsigned iOS .app
+        run: |
+          xcodebuild \
+            -project ios/VeilDNS.xcodeproj \
+            -scheme VeilDNS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            MARKETING_VERSION="$VEILDNS_SHORT_VERSION" \
+            CURRENT_PROJECT_VERSION="$VEILDNS_BUILD_NUMBER" \
+            VEILDNS_DISPLAY_VERSION="$VEILDNS_DISPLAY_VERSION" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            clean build
+
+      - name: Package VeilDNS.ipa
+        run: |
+          APP_PLIST="build/DerivedData/Build/Products/Release-iphoneos/VeilDNS.app/Info.plist"
+          BUILT_SHORT=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PLIST")
+          BUILT_BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PLIST")
+          BUILT_DISPLAY=$(/usr/libexec/PlistBuddy -c "Print :VeilDNSDisplayVersion" "$APP_PLIST")
+          echo "Packaged app plist: short=$BUILT_SHORT build=$BUILT_BUILD display=$BUILT_DISPLAY"
+          if [ "$BUILT_SHORT" != "$VEILDNS_SHORT_VERSION" ] || [ "$BUILT_BUILD" != "$VEILDNS_BUILD_NUMBER" ] || [ "$BUILT_DISPLAY" != "$VEILDNS_DISPLAY_VERSION" ]; then
+            echo "ERROR: Packaged Info.plist version mismatch!"
+            exit 1
+          fi
+          echo "iOS build version: **VeilDNS $BUILT_DISPLAY ($BUILT_BUILD)** (CFBundleShortVersionString=$BUILT_SHORT)" >> "$GITHUB_STEP_SUMMARY"
+
+          SAFE_VER=$(printf '%s' "$VEILDNS_SHORT_VERSION" | tr -cd 'A-Za-z0-9._-')
+          IPA_NAME="VeilDNS-${SAFE_VER}-${VEILDNS_SHORT_SHA}.ipa"
+          echo "VEILDNS_ARTIFACT_NAME=VeilDNS-${SAFE_VER}-${VEILDNS_SHORT_SHA}-ipa" >> "$GITHUB_ENV"
+          echo "VEILDNS_IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/VeilDNS.app build/Payload/
+          cd build
+          zip -r -y "$IPA_NAME" Payload
+
+      - name: Upload VeilDNS.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.VEILDNS_ARTIFACT_NAME }}
+          path: build/${{ env.VEILDNS_IPA_NAME }}
+          if-no-files-found: error

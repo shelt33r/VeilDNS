@@ -1,0 +1,65 @@
+name: Build Windows Desktop EXE
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Optional release version (e.g. 1.0.0). Leave empty for auto CI version.'
+        required: false
+        default: ''
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve Desktop build version
+        shell: pwsh
+        env:
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $runNum = if ($env:GITHUB_RUN_NUMBER) { $env:GITHUB_RUN_NUMBER } else { "1" }
+          if ($env:REF_TYPE -eq "tag") {
+            $ver = $env:REF_NAME.TrimStart('v')
+          } elseif ($env:INPUT_VERSION_NAME -and $env:INPUT_VERSION_NAME.Trim()) {
+            $ver = $env:INPUT_VERSION_NAME.Trim()
+          } else {
+            $ver = "1.0.$runNum"
+          }
+          $safeVer = ($ver -replace '[^A-Za-z0-9._-]', '')
+          $exeName = "VeilDNS-$safeVer-$shortSha-win64.exe"
+          $artifactName = "VeilDNS-$safeVer-$shortSha-win64"
+          "VEILDNS_EXE_NAME=$exeName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VEILDNS_ARTIFACT_NAME=$artifactName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Resolved Windows version: $exeName"
+
+      - name: Configure and build DnsCore tests + VeilDNS.exe
+        shell: pwsh
+        run: |
+          cmake -S desktop -B build-desktop -G "Visual Studio 17 2022" -A x64
+          cmake --build build-desktop --config Release
+          $vsDev = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vsDev\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl.exe /nologo /std:c++17 /O2 /W4 /WX /EHsc /IDnsCore\include DnsCore\src\*.cpp DnsCore\tests\test_dnscore.cpp /Fe:test_dnscore.exe && test_dnscore.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package VeilDNS.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          Copy-Item "build-desktop\Release\VeilDNS.exe" "build\$env:VEILDNS_EXE_NAME" -Force
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.VEILDNS_ARTIFACT_NAME }}
+          path: build/${{ env.VEILDNS_EXE_NAME }}
+          if-no-files-found: error

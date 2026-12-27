@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+        <path
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="32.0"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M499.1,247.2 Q512.0,242.5 524.9,247.2 L712.9,316.0 Q737.5,325.0 737.5,351.2 L737.5,507.2 Q737.5,515.0 734.4,522.2 L674.0,660.8 Q670.0,670.0 662.0,676.0 L534.4,770.9 Q512.0,787.5 489.6,770.9 L362.0,676.0 Q354.0,670.0 350.0,660.8 L289.6,522.2 Q286.5,515.0 286.5,507.2 L286.5,351.2 Q286.5,325.0 311.1,316.0 Z" />
+        <path
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="20.0"
+            android:strokeLineCap="butt"
+            android:strokeLineJoin="round"
+            android:pathData="M512.0,260.0 L512.0,770.0" />
+        <path
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="27.0"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M412.5,605.0 L412.5,400.0 M367.5,450.0 L412.5,397.5 L457.5,450.0" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillAlpha="0.76"
+            android:pathData="M525.0,287.0 L617.8,323.6 L525.0,352.1 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillAlpha="0.76"
+            android:pathData="M663.4,341.6 L697.5,355.0 L697.5,409.1 L525.0,462.1 L525.0,384.1 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillAlpha="0.76"
+            android:pathData="M697.5,441.1 L697.5,510.0 L692.9,520.5 L525.0,572.1 L525.0,494.1 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillAlpha="0.76"
+            android:pathData="M676.8,557.5 L637.5,647.5 L525.0,735.0 L525.0,604.1 Z" />
+</vector>

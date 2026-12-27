@@ -1,0 +1,255 @@
+#include "LocalDnsServer.hpp"
+#include "DnsTransport.hpp"
+#include "DnsCore/PacketParser.hpp"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include <chrono>
+#include <cstring>
+#include <sstream>
+
+namespace desktop {
+namespace {
+
+uint64_t nowEpochSec() {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+} // namespace
+
+LocalDnsServer::LocalDnsServer() : router_(2048) {}
+
+LocalDnsServer::~LocalDnsServer() {
+    stop();
+}
+
+void LocalDnsServer::applyConfig(const DesktopConfig& cfg,
+                                 const std::string& extraAiRules,
+                                 const std::string& extraAdRules) {
+    {
+        std::lock_guard<std::mutex> lock(cfgMutex_);
+        cfg_ = cfg;
+    }
+
+    veildns::RouterConfig rc;
+    rc.adBlockEnabled = cfg.adBlockEnabled;
+    rc.aiSplitEnabled = cfg.aiSplitEnabled;
+    rc.antiLeakEnabled = cfg.antiLeakEnabled;
+    rc.tlsFragmentEnabled = cfg.tlsFragmentEnabled;
+    rc.tlsFragmentSize = static_cast<uint16_t>(cfg.tlsFragmentSize > 0 ? cfg.tlsFragmentSize : 3);
+    rc.loggingEnabled = cfg.loggingEnabled;
+    router_.setConfig(rc);
+
+    std::ostringstream ai;
+    for (const auto& d : cfg.aiDomains) ai << d << "\n";
+    if (!extraAiRules.empty()) ai << "\n" << extraAiRules;
+    router_.setAiDomainsText(ai.str());
+
+    std::ostringstream wl;
+    for (const auto& d : cfg.whitelistDomains) wl << d << "\n";
+    router_.setWhitelistDomainsText(wl.str());
+
+    router_.clearAdBlockDomains();
+    router_.addAdBlockRulesText(DesktopConfig::baselineAdBlockRules());
+    std::ostringstream custom;
+    for (const auto& r : cfg.customAdBlockRules) custom << r << "\n";
+    router_.addAdBlockRulesText(custom.str());
+    if (!extraAdRules.empty()) router_.addAdBlockRulesText(extraAdRules);
+    router_.finalizeAdBlock();
+}
+
+bool LocalDnsServer::start(std::string& outError) {
+    if (running_.load()) return true;
+
+    SOCKET s4 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s4 == INVALID_SOCKET) {
+        outError = "Failed to create IPv4 UDP socket";
+        return false;
+    }
+    BOOL reuse = TRUE;
+    setsockopt(s4, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    sockaddr_in addr4{};
+    addr4.sin_family = AF_INET;
+    addr4.sin_port = htons(53);
+    inet_pton(AF_INET, "127.0.0.1", &addr4.sin_addr);
+
+    if (bind(s4, reinterpret_cast<sockaddr*>(&addr4), sizeof(addr4)) == SOCKET_ERROR) {
+        int err = WSAGetLastError();
+        closesocket(s4);
+        outError = "Cannot bind 127.0.0.1:53 (WSA " + std::to_string(err) + "). Run as Administrator or stop conflicting DNS service.";
+        return false;
+    }
+
+    sock4_.store(static_cast<uintptr_t>(s4));
+    running_.store(true);
+
+    // Optional IPv6 loopback listener (::1:53)
+    SOCKET s6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (s6 != INVALID_SOCKET) {
+        setsockopt(s6, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+        DWORD v6only = 1;
+        setsockopt(s6, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6only), sizeof(v6only));
+        sockaddr_in6 addr6{};
+        addr6.sin6_family = AF_INET6;
+        addr6.sin6_port = htons(53);
+        inet_pton(AF_INET6, "::1", &addr6.sin6_addr);
+        if (bind(s6, reinterpret_cast<sockaddr*>(&addr6), sizeof(addr6)) == 0) {
+            sock6_.store(static_cast<uintptr_t>(s6));
+            ipv6Listening_.store(true);
+            thread6_ = std::thread([this, s6]() { serveLoop(static_cast<uintptr_t>(s6), true); });
+        } else {
+            closesocket(s6);
+            ipv6Listening_.store(false);
+        }
+    }
+
+    thread4_ = std::thread([this, s4]() { serveLoop(static_cast<uintptr_t>(s4), false); });
+    logEvent(ipv6Listening_.load()
+        ? "✓ Local proxy listening on 127.0.0.1:53 + [::1]:53"
+        : "✓ Local proxy listening on 127.0.0.1:53");
+    return true;
+}
+
+void LocalDnsServer::stop() {
+    if (!running_.exchange(false)) return;
+
+    uintptr_t s4 = sock4_.exchange(0);
+    if (s4 != 0) closesocket(static_cast<SOCKET>(s4));
+    uintptr_t s6 = sock6_.exchange(0);
+    if (s6 != 0) closesocket(static_cast<SOCKET>(s6));
+    ipv6Listening_.store(false);
+
+    if (thread4_.joinable()) thread4_.join();
+    if (thread6_.joinable()) thread6_.join();
+    logEvent("i Local DNS proxy stopped");
+}
+
+void LocalDnsServer::serveLoop(uintptr_t sockHandle, bool /*isIpv6*/) {
+    SOCKET s = static_cast<SOCKET>(sockHandle);
+    uint8_t buf[2048];
+    uint8_t addrBuf[128];
+
+    while (running_.load()) {
+        int addrLen = sizeof(addrBuf);
+        int r = recvfrom(s, reinterpret_cast<char*>(buf), sizeof(buf), 0,
+                         reinterpret_cast<sockaddr*>(addrBuf), &addrLen);
+        if (r <= 0) {
+            if (!running_.load()) break;
+            continue;
+        }
+        std::vector<uint8_t> query(buf, buf + r);
+        std::vector<uint8_t> client(addrBuf, addrBuf + addrLen);
+
+        std::thread([this, sockHandle, q = std::move(query), c = std::move(client)]() {
+            handleQuery(sockHandle, q.data(), q.size(), c);
+        }).detach();
+    }
+}
+
+void LocalDnsServer::handleQuery(uintptr_t sockHandle,
+                                 const uint8_t* query,
+                                 size_t queryLen,
+                                 const std::vector<uint8_t>& clientAddr) {
+    uint8_t outBuf[veildns::kMaxDnsMsgLen];
+    size_t outLen = 0;
+    veildns::DnsQueryInfo info;
+    uint64_t now = nowEpochSec();
+
+    auto action = router_.processDnsQuery(query, queryLen, now, outBuf, sizeof(outBuf), outLen, &info);
+    SOCKET s = static_cast<SOCKET>(sockHandle);
+
+    if (action == veildns::RouteAction::BlockAd ||
+        action == veildns::RouteAction::BlockAntiLeak ||
+        action == veildns::RouteAction::CacheHit) {
+        if (outLen > 0 && running_.load()) {
+            sendto(s, reinterpret_cast<const char*>(outBuf), static_cast<int>(outLen), 0,
+                   reinterpret_cast<const sockaddr*>(clientAddr.data()), static_cast<int>(clientAddr.size()));
+        }
+        return;
+    }
+
+    if (action != veildns::RouteAction::ForwardAi && action != veildns::RouteAction::ForwardDefault) {
+        return;
+    }
+
+    DesktopConfig cfgCopy;
+    {
+        std::lock_guard<std::mutex> lock(cfgMutex_);
+        cfgCopy = cfg_;
+    }
+
+    const DnsUpstream upstream = (action == veildns::RouteAction::ForwardAi)
+        ? cfgCopy.activeAiUpstream()
+        : cfgCopy.activeDefaultUpstream();
+
+    std::vector<uint8_t> resp;
+    if (DnsTransport::forward(query, queryLen, upstream,
+                              cfgCopy.verifyTlsCert,
+                              cfgCopy.tlsFragmentEnabled,
+                              cfgCopy.tlsFragmentSize, resp) && running_.load()) {
+        if (info.qnameLen > 0) {
+            uint32_t ttl = veildns::extractMinTtl(resp.data(), resp.size(), 60, 3600);
+            router_.cachePut(std::string_view(info.qname, info.qnameLen), info.qtype, info.qclass,
+                             resp.data(), resp.size(), ttl, nowEpochSec());
+        }
+        sendto(s, reinterpret_cast<const char*>(resp.data()), static_cast<int>(resp.size()), 0,
+               reinterpret_cast<const sockaddr*>(clientAddr.data()), static_cast<int>(clientAddr.size()));
+    }
+}
+
+void LocalDnsServer::addQuickRule(int listType, const std::string& domain) {
+    if (listType == 0) router_.addWhitelistDomain(domain);
+    else if (listType == 1) router_.addAiDomain(domain);
+    else if (listType == 2) router_.addAdBlockDomain(domain);
+}
+
+void LocalDnsServer::clearCache() {
+    router_.clearCache();
+    logEvent("✓ DNS cache cleared");
+}
+
+void LocalDnsServer::clearLogs() {
+    router_.clearLogs();
+}
+
+void LocalDnsServer::clearEvents() {
+    std::lock_guard<std::mutex> lock(eventMutex_);
+    events_.clear();
+}
+
+void LocalDnsServer::logEvent(const std::string& msg) {
+    std::lock_guard<std::mutex> lock(eventMutex_);
+    events_.push_back(msg);
+    if (events_.size() > 200) {
+        events_.erase(events_.begin());
+    }
+}
+
+veildns::RouterStats LocalDnsServer::getStats() const {
+    return router_.getStats();
+}
+
+std::vector<veildns::LogEntry> LocalDnsServer::getRecentLogs(size_t maxEntries) const {
+    std::vector<veildns::LogEntry> out(maxEntries);
+    size_t n = router_.getRecentLogs(out.data(), maxEntries);
+    out.resize(n);
+    return out;
+}
+
+std::vector<std::string> LocalDnsServer::getEvents(size_t maxEvents) const {
+    std::lock_guard<std::mutex> lock(eventMutex_);
+    if (events_.size() <= maxEvents) return events_;
+    return std::vector<std::string>(events_.end() - static_cast<ptrdiff_t>(maxEvents), events_.end());
+}
+
+std::string LocalDnsServer::exportEventsText() const {
+    std::lock_guard<std::mutex> lock(eventMutex_);
+    std::ostringstream oss;
+    for (const auto& e : events_) oss << e << "\r\n";
+    return oss.str();
+}
+
+} // namespace desktop

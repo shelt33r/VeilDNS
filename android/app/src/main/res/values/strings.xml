@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VeilDNS</string>
+    <string name="vpn_notification_channel">VeilDNS Tunnel</string>
+    <string name="vpn_notification_title">VeilDNS Active</string>
+    <string name="vpn_notification_text">Local DNS routing and protection enabled</string>
+</resources>

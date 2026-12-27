@@ -1,0 +1,336 @@
+#include "DnsCore/DnsCore_CAPI.h"
+#include "DnsCore/LruCache.hpp"
+#include "DnsCore/PacketParser.hpp"
+#include "DnsCore/RadixFilter.hpp"
+#include "DnsCore/SplitRouter.hpp"
+#include "DnsCore/TlsFragmenter.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failed = 0;
+int g_passed = 0;
+
+void check(bool cond, const char* expr, int line) {
+    if (cond) {
+        ++g_passed;
+    } else {
+        ++g_failed;
+        std::fprintf(stderr, "[FAIL] line %d: %s\n", line, expr);
+    }
+}
+
+#define CHECK(expr) check((expr), #expr, __LINE__)
+
+size_t buildDnsQuery(uint8_t* buf, uint16_t txId, const char* domain, uint16_t qtype) {
+    std::memset(buf, 0, 12);
+    buf[0] = static_cast<uint8_t>((txId >> 8) & 0xFFu);
+    buf[1] = static_cast<uint8_t>(txId & 0xFFu);
+    buf[2] = 0x01; // RD=1
+    buf[5] = 0x01; // QDCOUNT=1
+
+    size_t pos = 12;
+    const char* p = domain;
+    while (*p) {
+        const char* dot = std::strchr(p, '.');
+        const size_t len = dot ? static_cast<size_t>(dot - p) : std::strlen(p);
+        buf[pos++] = static_cast<uint8_t>(len);
+        std::memcpy(buf + pos, p, len);
+        pos += len;
+        if (!dot) break;
+        p = dot + 1;
+    }
+    buf[pos++] = 0x00;
+    buf[pos++] = static_cast<uint8_t>((qtype >> 8) & 0xFFu);
+    buf[pos++] = static_cast<uint8_t>(qtype & 0xFFu);
+    buf[pos++] = 0x00;
+    buf[pos++] = 0x01; // IN
+    return pos;
+}
+
+size_t buildIpv4UdpDnsPacket(uint8_t* pkt, uint16_t txId, const char* domain, uint16_t qtype) {
+    uint8_t dns[256];
+    const size_t dnsLen = buildDnsQuery(dns, txId, domain, qtype);
+    const size_t udpLen = 8 + dnsLen;
+    const size_t totalLen = 20 + udpLen;
+
+    std::memset(pkt, 0, 20);
+    pkt[0] = 0x45;
+    pkt[2] = static_cast<uint8_t>((totalLen >> 8) & 0xFFu);
+    pkt[3] = static_cast<uint8_t>(totalLen & 0xFFu);
+    pkt[8] = 64;
+    pkt[9] = 17; // UDP
+    pkt[12] = 10; pkt[13] = 111; pkt[14] = 111; pkt[15] = 2; // src
+    pkt[16] = 10; pkt[17] = 111; pkt[18] = 111; pkt[19] = 1; // dst
+    const uint16_t cs = veildns::computeIpv4Checksum(pkt, 20);
+    pkt[10] = static_cast<uint8_t>((cs >> 8) & 0xFFu);
+    pkt[11] = static_cast<uint8_t>(cs & 0xFFu);
+
+    uint8_t* udp = pkt + 20;
+    udp[0] = 0xD4; udp[1] = 0x31; // src port 54321
+    udp[2] = 0x00; udp[3] = 53;   // dst port 53
+    udp[4] = static_cast<uint8_t>((udpLen >> 8) & 0xFFu);
+    udp[5] = static_cast<uint8_t>(udpLen & 0xFFu);
+    std::memcpy(udp + 8, dns, dnsLen);
+    return totalLen;
+}
+
+size_t buildIpv6UdpDnsPacket(uint8_t* pkt, uint16_t txId, const char* domain, uint16_t qtype) {
+    uint8_t dns[256];
+    const size_t dnsLen = buildDnsQuery(dns, txId, domain, qtype);
+    const size_t udpLen = 8 + dnsLen;
+
+    std::memset(pkt, 0, 40);
+    pkt[0] = 0x60;
+    pkt[4] = static_cast<uint8_t>((udpLen >> 8) & 0xFFu);
+    pkt[5] = static_cast<uint8_t>(udpLen & 0xFFu);
+    pkt[6] = 17; // UDP
+    pkt[7] = 64;
+    pkt[23] = 2; // ::2
+    pkt[39] = 1; // ::1
+
+    uint8_t* udp = pkt + 40;
+    udp[0] = 0xC0; udp[1] = 0x01; // src port 49153
+    udp[2] = 0x00; udp[3] = 53;   // dst port 53
+    udp[4] = static_cast<uint8_t>((udpLen >> 8) & 0xFFu);
+    udp[5] = static_cast<uint8_t>(udpLen & 0xFFu);
+    std::memcpy(udp + 8, dns, dnsLen);
+    return 40 + udpLen;
+}
+
+void testWildcardAndSyntax() {
+    veildns::RadixFilter filter;
+    filter.addRawRulesText(
+        "# Comment line\n"
+        "! AdGuard comment\n"
+        "*.openai.com\n"
+        "0.0.0.0 ads.example.com\n"
+        "127.0.0.1 tracker.example.org # inline\n"
+        "||telemetry.vendor.io^$important\n"
+        "gemini.google.com\n"
+        "full:exact.ai.example.com @cn # v2fly full rule\n"
+        "domain:v2fly-ai.example.org\n"
+        "include:other-category\n"
+        "regexp:^foo.*bar$\n"
+    );
+    filter.finalize();
+
+    CHECK(filter.matches("openai.com"));
+    CHECK(filter.matches("api.openai.com"));
+    CHECK(filter.matches("a.b.c.OPENAI.COM."));
+    CHECK(!filter.matches("notopenai.com"));
+    CHECK(!filter.matches("openai.com.evil.net"));
+
+    CHECK(filter.matches("ads.example.com"));
+    CHECK(filter.matches("sub.ads.example.com"));
+    CHECK(filter.matches("tracker.example.org"));
+    CHECK(filter.matches("telemetry.vendor.io"));
+    CHECK(filter.matches("metrics.telemetry.vendor.io"));
+    CHECK(filter.matches("gemini.google.com"));
+    CHECK(!filter.matches("google.com"));
+    CHECK(filter.matches("exact.ai.example.com"));
+    CHECK(!filter.matches("sub.exact.ai.example.com"));
+    CHECK(filter.matches("v2fly-ai.example.org"));
+    CHECK(filter.matches("api.v2fly-ai.example.org"));
+}
+
+void testMemoryBudget100kDomains() {
+    veildns::RadixFilter filter;
+    std::string bulk;
+    bulk.reserve(2500000);
+    for (int i = 0; i < 105000; ++i) {
+        bulk += "0.0.0.0 ad";
+        bulk += std::to_string(i);
+        bulk += ".example.com\n";
+    }
+    const size_t added = filter.addRawRulesText(bulk);
+    filter.finalize();
+
+    CHECK(added == 105000);
+    CHECK(filter.entryCount() == 105000);
+    const size_t memBytes = filter.memoryUsageBytes();
+    std::printf("105,000 domains RAM usage: %.2f MB\n", static_cast<double>(memBytes) / (1024.0 * 1024.0));
+    CHECK(memBytes < 15u * 1024u * 1024u);
+    CHECK(filter.matches("ad54321.example.com"));
+    CHECK(filter.matches("sub.ad99999.example.com"));
+    CHECK(!filter.matches("ad105001.example.com"));
+}
+
+void testAiSplitAndAntiLeak() {
+    veildns::SplitRouter router;
+    uint8_t inPkt[512];
+    uint8_t outPkt[512];
+    size_t outLen = 0;
+
+    // A query for api.openai.com -> ForwardAi
+    size_t inLen = buildIpv4UdpDnsPacket(inPkt, 0x1111, "api.openai.com", veildns::kDnsTypeA);
+    CHECK(router.processIpPacket(inPkt, inLen, 100, outPkt, sizeof(outPkt), outLen) == veildns::RouteAction::ForwardAi);
+    CHECK(outLen == 0);
+
+    // AAAA (28) for gemini.google.com -> BlockAntiLeak (NOERROR, 0 answers)
+    inLen = buildIpv4UdpDnsPacket(inPkt, 0x2222, "gemini.google.com", veildns::kDnsTypeAAAA);
+    CHECK(router.processIpPacket(inPkt, inLen, 100, outPkt, sizeof(outPkt), outLen) == veildns::RouteAction::BlockAntiLeak);
+    CHECK(outLen > 28);
+    CHECK(veildns::computeIpv4Checksum(outPkt, 20) == 0);
+    const uint8_t* dns = outPkt + 28;
+    CHECK(((dns[2] << 8) | dns[3]) == 0x8180); // QR=1, RD=1, RA=1, NOERROR
+    CHECK(((dns[6] << 8) | dns[7]) == 0);      // ANCOUNT=0
+
+    // SVCB (64) for chatgpt.com -> BlockAntiLeak
+    inLen = buildIpv6UdpDnsPacket(inPkt, 0x3333, "chatgpt.com", veildns::kDnsTypeSVCB);
+    CHECK(router.processIpPacket(inPkt, inLen, 100, outPkt, sizeof(outPkt), outLen) == veildns::RouteAction::BlockAntiLeak);
+    CHECK(outLen > 48);
+    const uint8_t* dns6 = outPkt + 48;
+    CHECK(((dns6[6] << 8) | dns6[7]) == 0); // ANCOUNT=0
+
+    // HTTPS (65) for claude.ai -> BlockAntiLeak
+    inLen = buildIpv4UdpDnsPacket(inPkt, 0x4444, "sub.claude.ai", veildns::kDnsTypeHTTPS);
+    CHECK(router.processIpPacket(inPkt, inLen, 100, outPkt, sizeof(outPkt), outLen) == veildns::RouteAction::BlockAntiLeak);
+    CHECK(outLen > 28);
+
+    // Regular domain AAAA -> ForwardDefault
+    inLen = buildIpv4UdpDnsPacket(inPkt, 0x5555, "example.com", veildns::kDnsTypeAAAA);
+    CHECK(router.processIpPacket(inPkt, inLen, 100, outPkt, sizeof(outPkt), outLen) == veildns::RouteAction::ForwardDefault);
+}
+
+void testAdBlockAndWhitelist() {
+    veildns::SplitRouter router;
+    router.addAdBlockRulesText("||doubleclick.net^\n0.0.0.0 ads.openai.com\n");
+    router.finalizeAdBlock();
+
+    uint8_t inPkt[512];
+    uint8_t outPkt[512];
+    size_t outLen = 0;
+
+    // AdBlock A -> 0.0.0.0 sinkhole
+    size_t inLen = buildIpv4UdpDnsPacket(inPkt, 0xAAAA, "ad.doubleclick.net", veildns::kDnsTypeA);
+    CHECK(router.processIpPacket(inPkt, inLen, 200, outPkt, sizeof(outPkt), outLen) == veildns::RouteAction::BlockAd);
+    CHECK(outLen > 28 + 16);
+    const uint8_t* dns = outPkt + 28;
+    CHECK(((dns[6] << 8) | dns[7]) == 1); // ANCOUNT=1
+    CHECK(outPkt[outLen - 4] == 0 && outPkt[outLen - 3] == 0 &&
+          outPkt[outLen - 2] == 0 && outPkt[outLen - 1] == 0);
+
+    // AdBlock AAAA -> empty NOERROR
+    inLen = buildIpv4UdpDnsPacket(inPkt, 0xAAAB, "ad.doubleclick.net", veildns::kDnsTypeAAAA);
+    CHECK(router.processIpPacket(inPkt, inLen, 200, outPkt, sizeof(outPkt), outLen) == veildns::RouteAction::BlockAd);
+    CHECK(((outPkt[28 + 6] << 8) | outPkt[28 + 7]) == 0);
+
+    // Whitelist overrides both AdBlock and AI split
+    router.addWhitelistDomain("ads.openai.com");
+    inLen = buildIpv4UdpDnsPacket(inPkt, 0xAAAC, "ads.openai.com", veildns::kDnsTypeA);
+    CHECK(router.processIpPacket(inPkt, inLen, 200, outPkt, sizeof(outPkt), outLen) == veildns::RouteAction::ForwardDefault);
+}
+
+void testTlsClientHelloFragmentation() {
+    uint8_t clientHello[14] = {
+        0x16, 0x03, 0x01, 0x00, 0x09,
+        0x01, 0x00, 0x00, 0x05, 0x03, 0x03, 0xAA, 0xBB, 0xCC
+    };
+    CHECK(veildns::isTlsClientHello(clientHello, sizeof(clientHello)));
+
+    veildns::FragmentChunk chunks[16];
+    const size_t n = veildns::computeClientHelloChunks(clientHello, sizeof(clientHello), 3, chunks, 16);
+    CHECK(n == 5); // 3 + 3 + 3 + 3 + 2
+    CHECK(chunks[0].offset == 0 && chunks[0].length == 3);
+    CHECK(chunks[1].offset == 3 && chunks[1].length == 3);
+    CHECK(chunks[4].offset == 12 && chunks[4].length == 2);
+
+    // Non-ClientHello TLS Application Data (0x17) -> single chunk
+    uint8_t appData[10] = { 0x17, 0x03, 0x03, 0x00, 0x05, 1, 2, 3, 4, 5 };
+    CHECK(!veildns::isTlsClientHello(appData, sizeof(appData)));
+    CHECK(veildns::computeClientHelloChunks(appData, sizeof(appData), 3, chunks, 16) == 1);
+    CHECK(chunks[0].offset == 0 && chunks[0].length == sizeof(appData));
+}
+
+void testLruCacheTtlAndEviction() {
+    veildns::LruCache cache(2);
+    uint8_t resp1[32] = { 0x12, 0x34, 0x81, 0x80 };
+    uint8_t resp2[32] = { 0x56, 0x78, 0x81, 0x80 };
+    uint8_t resp3[32] = { 0x9A, 0xBC, 0x81, 0x80 };
+    uint8_t out[64] = {};
+    size_t outLen = 0;
+
+    CHECK(cache.put("a.com", 1, 1, resp1, sizeof(resp1), 10, 100));
+    CHECK(cache.put("b.com", 1, 1, resp2, sizeof(resp2), 10, 100));
+    CHECK(cache.size() == 2);
+
+    // Touch a.com so b.com becomes LRU
+    CHECK(cache.get("A.COM", 1, 1, 0xFEED, 105, out, sizeof(out), outLen));
+    CHECK(outLen == sizeof(resp1));
+    CHECK(out[0] == 0xFE && out[1] == 0xED);
+
+    // Insert c.com -> evicts b.com
+    CHECK(cache.put("c.com", 1, 1, resp3, sizeof(resp3), 10, 105));
+    CHECK(!cache.get("b.com", 1, 1, 0x0001, 106, out, sizeof(out), outLen));
+    CHECK(cache.get("a.com", 1, 1, 0x0002, 106, out, sizeof(out), outLen));
+
+    // Expiry check (a.com expires at 110)
+    CHECK(!cache.get("a.com", 1, 1, 0x0003, 110, out, sizeof(out), outLen));
+
+    cache.clear();
+    CHECK(cache.size() == 0);
+}
+
+void testCApiRoundTrip() {
+    VeilDnsHandle h = veildns_create(64);
+    CHECK(h != nullptr);
+    CHECK(veildns_default_ai_domain_count() >= 37);
+
+    veildns_set_flags(h, 1, 1, 1, 1, 3);
+    veildns_add_quick_rule(h, VEILDNS_LIST_ADBLOCK, "ads.test.local");
+
+    uint8_t pkt[512];
+    uint8_t out[512];
+    size_t outLen = 0;
+    char dom[256] = {};
+    uint16_t qtype = 0;
+
+    size_t pktLen = buildIpv4UdpDnsPacket(pkt, 0x7777, "ads.test.local", veildns::kDnsTypeA);
+    int32_t act = veildns_process_ip_packet(h, pkt, pktLen, 500, out, sizeof(out), &outLen, dom, sizeof(dom), &qtype);
+    CHECK(act == VEILDNS_ACTION_BLOCK_AD);
+    CHECK(std::strcmp(dom, "ads.test.local") == 0);
+    CHECK(qtype == 1);
+    CHECK(outLen > 0);
+
+    VeilDnsStatsC stats{};
+    veildns_get_stats(h, &stats);
+    CHECK(stats.total_queries == 1);
+    CHECK(stats.ads_blocked == 1);
+
+    VeilDnsLogEntryC logs[8]{};
+    CHECK(veildns_get_recent_logs(h, logs, 8) == 1);
+    CHECK(std::strcmp(logs[0].domain, "ads.test.local") == 0);
+
+    // Disable logging: counters keep incrementing, no new log entries recorded
+    veildns_clear_logs(h);
+    veildns_set_logging_enabled(h, 0);
+    act = veildns_process_ip_packet(h, pkt, pktLen, 501, out, sizeof(out), &outLen, dom, sizeof(dom), &qtype);
+    CHECK(act == VEILDNS_ACTION_BLOCK_AD);
+    veildns_get_stats(h, &stats);
+    CHECK(stats.total_queries == 2);
+    CHECK(stats.ads_blocked == 2);
+    CHECK(veildns_get_recent_logs(h, logs, 8) == 0);
+
+    veildns_destroy(h);
+}
+
+} // namespace
+
+int main() {
+    testWildcardAndSyntax();
+    testMemoryBudget100kDomains();
+    testAiSplitAndAntiLeak();
+    testAdBlockAndWhitelist();
+    testTlsClientHelloFragmentation();
+    testLruCacheTtlAndEviction();
+    testCApiRoundTrip();
+
+    std::printf("DnsCore unit tests: %d passed, %d failed\n", g_passed, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}

@@ -1,0 +1,54 @@
+# macOS & Windows
+.DS_Store
+Thumbs.db
+
+# Xcode & iOS
+*.xcodeproj
+build/
+DerivedData/
+*.ipa
+*.xcarchive
+*.dSYM.zip
+*.dSYM
+*.xcuserstate
+xcuserdata/
+*.moved-aside
+*.mobileprovision
+*.p12
+*.cer
+
+# Android & Gradle
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# C++ / CMake / NDK / Tests
+.cxx/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+*.out
+test_dnscore
+test_dnscore.exe
+
+# IDE
+.idea/
+.vscode/
+
+# IDE & local caches
+.idea/
+**/.idea/
+**/.gradle/
+.kotlin/
+**/.kotlin/
+*.iml
+**/local.properties
+android/licenses/

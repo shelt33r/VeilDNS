@@ -1,0 +1,57 @@
+import Foundation
+
+struct VeilStrings {
+    let isRu: Bool
+    init(_ code: String) { self.isRu = (code != "en") }
+
+    var tabHome: String { isRu ? "Главная" : "Home" }
+    var tabDomains: String { isRu ? "Домены" : "Domains" }
+    var tabLogs: String { isRu ? "Журнал" : "Logs" }
+
+    var statusActive: String { isRu ? "Защита активна" : "Protection Active" }
+    var statusStopped: String { isRu ? "Остановлено" : "Stopped" }
+    var btnStart: String { isRu ? "Запустить" : "Start" }
+    var btnStop: String { isRu ? "Остановить" : "Stop" }
+
+    var statAds: String { isRu ? "Реклама" : "Ads Blocked" }
+    var statAi: String { isRu ? "AI-запросы" : "AI Routed" }
+    var statLeak: String { "Anti-Leak" }
+    var statCache: String { isRu ? "Кэш" : "Cache Hits" }
+
+    var quickToggles: String { isRu ? "Быстрые тумблеры" : "Quick Toggles" }
+    var toggleAdBlock: String { isRu ? "Блокировка рекламы" : "AdBlock" }
+    var toggleAiSplit: String { isRu ? "Раздельный AI DNS" : "Split AI DNS" }
+    var toggleAntiLeak: String { isRu ? "Блок IPv6/QUIC" : "Block IPv6/QUIC" }
+    var toggleFragment: String { isRu ? "Резать ClientHello" : "Fragment ClientHello" }
+
+    var aiServer: String { isRu ? "AI / SmartDNS сервер" : "AI / SmartDNS Server" }
+    var defaultServer: String { isRu ? "Основной DNS сервер" : "Default DNS Server" }
+    var btnPingServers: String { isRu ? "Проверить задержку" : "Ping Servers" }
+    var pingChecking: String { isRu ? "Проверка..." : "Checking..." }
+    var aiDomains: String { isRu ? "AI-домены (*. автоматически)" : "AI Domains (*. automatic)" }
+    var aiCategories: String { isRu ? "AI-категории (v2fly)" : "AI Categories (v2fly)" }
+    var updateAiCategories: String { isRu ? "Обновить AI-категории" : "Update AI Categories" }
+    var whitelist: String { isRu ? "Исключения (Whitelist)" : "Whitelist (Bypass)" }
+    var adblockLists: String { isRu ? "Списки AdBlock" : "AdBlock Filter Lists" }
+    var saveRules: String { isRu ? "Сохранить правила" : "Save Rules" }
+    var rulesSaved: String { isRu ? "Правила сохранены" : "Rules saved" }
+
+    var actions: String { isRu ? "Диагностика и конфиг" : "Diagnostics & Config" }
+    var btnCheck: String { isRu ? "Проверить" : "Check" }
+    var btnPortTest: String { isRu ? "Тест портов" : "Test Ports" }
+    var btnClearCache: String { isRu ? "Сбросить кэш" : "Clear Cache" }
+    var btnCopyConfig: String { isRu ? "Копировать конфиг" : "Copy Config" }
+    var btnPasteConfig: String { isRu ? "Вставить конфиг" : "Paste Config" }
+    var cacheCleared: String { isRu ? "Кэш очищен" : "Cache cleared" }
+    var copied: String { isRu ? "Конфиг скопирован" : "Config copied" }
+    var pasted: String { isRu ? "Конфиг применён" : "Config applied" }
+    var invalidConfig: String { isRu ? "Неверный конфиг" : "Invalid config" }
+    var liveLog: String { isRu ? "Живой лог DNS" : "Live DNS Log" }
+    var clearLogs: String { isRu ? "Очистить" : "Clear" }
+    var oledMode: String { isRu ? "OLED чёрный режим" : "OLED Pure Black" }
+    var loggingEnabled: String { isRu ? "Вести журнал DNS" : "Enable DNS Log" }
+    var language: String { isRu ? "Язык" : "Language" }
+    var allow: String { isRu ? "В белый" : "Allow" }
+    var aiRule: String { isRu ? "В AI" : "AI" }
+    var block: String { isRu ? "В блок" : "Block" }
+}
