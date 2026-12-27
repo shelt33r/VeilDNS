@@ -1,0 +1,5 @@
+- Первый релиз VeilDNS v1.0.0 для Android
+- Нативное ядро C++17 DnsCore: AdBlock, AI Split-DNS, anti-leak и TTL LRU-кэш
+- Защита anti-DPI: Bootstrap IP и фрагментация TLS ClientHello (3 байта)
+- Локальный режим VpnService без Root (10.111.111.1/32), Split Tunneling и плитка QS
+- Пресеты DoH/DoT, фильтры рекламы и кроссплатформенный экспорт настроек

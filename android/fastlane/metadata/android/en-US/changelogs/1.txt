@@ -1,0 +1,5 @@
+- Initial v1.0.0 release of VeilDNS for Android
+- Native C++17 DnsCore router with AdBlock, AI Split-DNS, anti-leak, and TTL LRU cache
+- Anti-DPI protection: Bootstrap IP connect and 3-byte TLS ClientHello fragmentation
+- Rootless local VpnService mode routing 10.111.111.1/32 with Split Tunneling and QS tile
+- Built-in DoH/DoT presets, optional filter lists, and cross-platform config export

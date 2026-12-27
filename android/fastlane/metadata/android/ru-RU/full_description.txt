@@ -1,0 +1,22 @@
+VeilDNS — открытый локальный DNS-роутер, блокировщик рекламы и умный split-DNS клиент (DoH/DoT) для Android с защитой anti-DPI на базе нативного C++17 ядра (DnsCore).
+
+Эффективное нативное ядро (DnsCore)
+- Чистое C++17 ядро потребляет менее 15 МБ ОЗУ даже при 100 000+ доменов (~2.7 МБ для 105 000 доменов)
+- Маршрутизация IPv4/IPv6 UDP/53 без лишних аллокаций: белый список, AdBlock (0.0.0.0 / пустой AAAA), AI Split-DNS с защитой от утечек (пустой NOERROR для AAAA/SVCB/HTTPS) и основной апстрим с TTL LRU-кэшем
+
+Защита Anti-DPI и Split-DNS
+- Прямое подключение по Bootstrap IP в обход подмены DNS провайдером
+- Фрагментация TLS ClientHello (3 байта) с поддержкой и проверкой портов :443, :8443 и :853
+- Встроенные списки AI-доменов с опциональными категориями из v2fly/domain-list-community (openai, anthropic, google-deepmind, perplexity, xai, cursor, github-copilot, windsurf, huggingface, poe, groq)
+
+Блокировка рекламы и серверы
+- Опциональные фильтры: AdGuard DNS Filter, OISD Small, StevenBlack Hosts и пользовательские правила
+- Встроенные DoH/DoT серверы (Cloudflare, Google, Quad9, ControlD Uncensored, Comss.one, Lunemi) и поддержка своих DoH/DoT серверов
+- Однократная проверка задержки по кнопке Ping Servers без фонового опроса
+
+Локальный VPN-режим без Root и экономия батареи
+- Использует Android VpnService с маршрутизацией только 10.111.111.1/32 для минимального расхода батареи (Root не требуется)
+- Раздельное туннелирование по приложениям и плитка быстрых настроек
+- Кольцевой буфер логов на 200 записей в ОЗУ (обновляется только на открытой вкладке) и переключатель полного отключения логов
+- Единый формат конфигурации JSON и veildns:// для Android, iOS и Windows
+- Интерфейс Jetpack Compose Material 3 True OLED (RU/EN), лицензия MIT

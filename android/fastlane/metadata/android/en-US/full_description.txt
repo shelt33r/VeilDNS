@@ -1,0 +1,22 @@
+VeilDNS is an open-source local DNS router, ad blocker, and smart split-DNS (DoH/DoT) client for Android with anti-DPI protection, powered by a native C++17 core (DnsCore).
+
+High-Efficiency Native Core (DnsCore)
+- Pure C++17 engine using under 15 MB RAM even with over 100,000 domains loaded (~2.7 MB for 105,000 domains)
+- Zero-allocation IPv4/IPv6 UDP/53 routing pipeline: Whitelist, AdBlock (0.0.0.0 / empty AAAA), AI Split-DNS with anti-leak (empty NOERROR for AAAA/SVCB/HTTPS), and Default Upstream with TTL LRU cache
+
+Anti-DPI Protection and Split-DNS
+- Direct Bootstrap IP connections bypass ISP DNS hijacking
+- 3-byte TLS ClientHello fragmentation with :443, :8443, and :853 port support and probing
+- Built-in AI domain lists with optional auto-updatable categories from v2fly/domain-list-community (openai, anthropic, google-deepmind, perplexity, xai, cursor, github-copilot, windsurf, huggingface, poe, groq)
+
+Ad Blocking and Resolvers
+- Optional filter lists: AdGuard DNS Filter, OISD Small, StevenBlack Hosts, plus custom rules
+- Built-in DoH/DoT upstreams (Cloudflare, Google, Quad9, ControlD Uncensored, Comss.one, Lunemi) and custom DoH/DoT servers
+- On-demand latency check via Ping Servers with zero background polling
+
+Rootless Local VPN Mode and Battery Efficiency
+- Uses Android VpnService routing only 10.111.111.1/32 for minimal battery impact — no root required
+- Per-app Split Tunneling and Quick Settings tile
+- Fixed 200-entry RAM ring-buffer log polled only while the Logs tab is open, plus a toggle to disable logging completely
+- Unified JSON and veildns:// base64 configuration compatible across Android, iOS, and Windows
+- Jetpack Compose Material 3 True OLED UI in English and Russian, MIT licensed

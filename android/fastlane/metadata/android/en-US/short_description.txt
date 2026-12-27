@@ -1,0 +1,1 @@
+Local DNS router, ad blocker and split-DNS (DoH/DoT) with anti-DPI protection
