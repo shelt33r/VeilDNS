@@ -45,12 +45,21 @@ jobs:
           "VEILDNS_ARTIFACT_NAME=$artifactName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Resolved Windows version: $exeName"
 
-      - name: Configure and build DnsCore tests + VeilDNS.exe
+      - name: Configure and build VeilDNS.exe
         shell: pwsh
         run: |
-          cmake -S desktop -B build-desktop -G "Visual Studio 17 2022" -A x64
+          $ErrorActionPreference = 'Stop'
+          cmake -S desktop -B build-desktop -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build-desktop --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build and run DnsCore unit tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
           $vsDev = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          if (-not $vsDev) { throw "Visual Studio installation not found via vswhere.exe" }
           cmd /c "`"$vsDev\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl.exe /nologo /std:c++17 /O2 /W4 /WX /EHsc /IDnsCore\include DnsCore\src\*.cpp DnsCore\tests\test_dnscore.cpp /Fe:test_dnscore.exe && test_dnscore.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
