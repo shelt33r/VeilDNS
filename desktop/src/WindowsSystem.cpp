@@ -131,6 +131,7 @@ std::vector<NetworkAdapterInfo> WindowsSystem::listNetworkAdapters() {
         info.isUp = true;
 
         for (auto* d = a->FirstDnsServerAddress; d; d = d->Next) {
+            if (!d->Address.lpSockaddr) continue;
             char ipBuf[INET6_ADDRSTRLEN] = {};
             if (d->Address.lpSockaddr->sa_family == AF_INET) {
                 auto* sin = reinterpret_cast<sockaddr_in*>(d->Address.lpSockaddr);
@@ -417,17 +418,22 @@ bool WindowsSystem::openUiWindow(int port) {
 bool WindowsSystem::copyTextToClipboard(const std::string& text) {
     if (!OpenClipboard(nullptr)) return false;
     EmptyClipboard();
+    bool ok = false;
     HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1);
     if (hg) {
         void* ptr = GlobalLock(hg);
         if (ptr) {
             std::memcpy(ptr, text.c_str(), text.size() + 1);
             GlobalUnlock(hg);
-            SetClipboardData(CF_TEXT, hg);
+            if (SetClipboardData(CF_TEXT, hg) != nullptr) {
+                ok = true;
+                hg = nullptr; // ownership transferred to clipboard
+            }
         }
+        if (hg) GlobalFree(hg);
     }
     CloseClipboard();
-    return hg != nullptr;
+    return ok;
 }
 
 std::string WindowsSystem::readTextFromClipboard() {

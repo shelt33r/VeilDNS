@@ -16,6 +16,8 @@ object ConfigCodec {
         root.put("tlsFragmentEnabled", config.tlsFragmentEnabled)
         root.put("tlsFragmentSize", config.tlsFragmentSize)
         root.put("loggingEnabled", config.loggingEnabled)
+        root.put("warpEnabled", config.warpEnabled)
+        root.put("warpRoutingMode", config.warpRoutingMode.id)
         root.put("aiUpstreamId", config.aiUpstreamId)
         root.put("customAiUpstream", upstreamToJson(config.customAiUpstream))
         root.put("defaultUpstreamId", config.defaultUpstreamId)
@@ -125,9 +127,17 @@ object ConfigCodec {
             tlsFragmentEnabled = root.optBoolean("tlsFragmentEnabled", defaults.tlsFragmentEnabled),
             tlsFragmentSize = root.optInt("tlsFragmentSize", defaults.tlsFragmentSize).coerceIn(1, 32),
             loggingEnabled = root.optBoolean("loggingEnabled", defaults.loggingEnabled),
-            aiUpstreamId = root.optString("aiUpstreamId", defaults.aiUpstreamId),
-            customAiUpstream = root.optJSONObject("customAiUpstream")?.let(::jsonToUpstream)
-                ?: defaults.customAiUpstream,
+            warpEnabled = root.optBoolean("warpEnabled", defaults.warpEnabled),
+            warpRoutingMode = WarpRoutingMode.fromId(root.optString("warpRoutingMode", defaults.warpRoutingMode.id)),
+            aiUpstreamId = root.optString("aiUpstreamId", defaults.aiUpstreamId).let {
+                if (it == "comss" || it.isBlank()) "magicdns" else it
+            },
+            customAiUpstream = (root.optJSONObject("customAiUpstream")?.let(::jsonToUpstream)
+                ?: defaults.customAiUpstream).let { u ->
+                if (u.endpoint == "udp://100.100.100.100:53" || u.bootstrapIp == "100.100.100.100" || u.endpoint == "https://dns.comss.one/dns-query") {
+                    defaults.customAiUpstream
+                } else u
+            },
             defaultUpstreamId = root.optString("defaultUpstreamId", defaults.defaultUpstreamId),
             customDefaultUpstream = root.optJSONObject("customDefaultUpstream")?.let(::jsonToUpstream)
                 ?: defaults.customDefaultUpstream,

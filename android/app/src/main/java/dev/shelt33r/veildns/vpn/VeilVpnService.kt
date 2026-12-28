@@ -5,28 +5,49 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import androidx.core.app.ServiceCompat
 import dev.shelt33r.veildns.MainActivity
 import dev.shelt33r.veildns.R
 import dev.shelt33r.veildns.data.VeilDefaults
 import dev.shelt33r.veildns.data.VeilRepository
+import dev.shelt33r.veildns.data.WarpConnectionState
+import dev.shelt33r.veildns.data.WarpRoutingMode
+import dev.shelt33r.veildns.data.WarpStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 
 class VeilVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
     private var packetJob: Job? = null
+    private var warpRecvJob: Job? = null
+    private var warpKeepaliveJob: Job? = null
+    private var routeRefreshJob: Job? = null
+    @Volatile
+    private var warpSessionHandle: Long = 0L
+    @Volatile
+    private var warpSocket: DatagramSocket? = null
+    @Volatile
+    private var warpAssignedIpv4: String? = null
+    @Volatile
+    private var warpAssignedIpv6: String? = null
+    private val dynamicWarpIps = linkedSetOf<String>()
     private lateinit var repository: VeilRepository
 
     override fun onCreate() {
@@ -46,7 +67,33 @@ class VeilVpnService : VpnService() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTIFICATION_ID, buildNotification())
+        if (intent?.action == ACTION_RECONFIGURE) {
+            if (tunInterface != null) {
+                stopTunnel()
+                startTunnel()
+            }
+            return START_STICKY
+        }
+        val fgStarted = try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                } else {
+                    0
+                }
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
+        if (!fgStarted) {
+            repository.setVpnActive(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startTunnel()
         return START_STICKY
     }
@@ -57,10 +104,10 @@ class VeilVpnService : VpnService() {
 
         val builder = Builder()
             .setSession("VeilDNS")
-            .setMtu(1500)
+            .setMtu(if (cfg.warpEnabled) VeilDefaults.WARP_MTU else 1500)
             .addAddress(VeilDefaults.TUNNEL_LOCAL_IP, 32)
             .addDnsServer(VeilDefaults.TUNNEL_DNS_IP)
-            // Intercept ONLY the virtual DNS IP to keep battery usage minimal.
+            // Intercept virtual DNS IP to keep battery usage minimal when WARP is off.
             .addRoute(VeilDefaults.TUNNEL_DNS_IP, 32)
 
         runCatching { builder.addDisallowedApplication(packageName) }
@@ -68,7 +115,7 @@ class VeilVpnService : VpnService() {
             runCatching { builder.addDisallowedApplication(pkg) }
         }
 
-        val pfd = builder.establish() ?: run {
+        val pfd = runCatching { builder.establish() }.getOrNull() ?: run {
             repository.setVpnActive(false)
             stopSelf()
             return
@@ -79,6 +126,228 @@ class VeilVpnService : VpnService() {
         packetJob = serviceScope.launch {
             runPacketLoop(pfd)
         }
+
+        // Zero-Overhead: do NOT create WireGuard session or send keepalives when WARP is disabled.
+        if (cfg.warpEnabled) {
+            serviceScope.launch {
+                startWarpSession(pfd)
+            }
+        } else {
+            repository.setWarpStatus(WarpStatus(state = WarpConnectionState.OFF))
+        }
+    }
+
+    private suspend fun startWarpSession(pfd: ParcelFileDescriptor) {
+        repository.setWarpStatus(WarpStatus(state = WarpConnectionState.CONNECTING))
+        val creds = repository.ensureWarpCredentials().getOrElse { err ->
+            repository.setWarpStatus(
+                WarpStatus(
+                    state = WarpConnectionState.ERROR,
+                    error = err.message ?: "WARP registration failed"
+                )
+            )
+            return
+        }
+        val handshake = WarpClient.performHandshake(creds) { sock -> protect(sock) }
+            .getOrElse { err ->
+                repository.setWarpStatus(
+                    WarpStatus(
+                        state = WarpConnectionState.ERROR,
+                        endpoint = "${creds.endpointHost}:${creds.endpointPort}",
+                        error = err.message ?: "WireGuard handshake failed"
+                    )
+                )
+                return
+            }
+
+        val (handle, socket) = handshake
+        warpSessionHandle = handle
+        warpSocket = socket
+        warpAssignedIpv4 = creds.assignedIpv4
+        warpAssignedIpv6 = creds.assignedIpv6.takeIf { it.isNotBlank() }
+        socket.soTimeout = 0
+
+        val colo = WarpClient.fetchNearestColo()
+        repository.setWarpStatus(
+            WarpStatus(
+                state = WarpConnectionState.CONNECTED,
+                colo = colo,
+                endpoint = "${creds.endpointHost}:${creds.endpointPort}",
+                assignedIpv4 = creds.assignedIpv4
+            )
+        )
+
+        // Rebuild TUN with WARP assigned IPv4 (required as source IP by Cloudflare) and active routes.
+        val activePfd = reestablishTunKeepingWarp(creds.assignedIpv4) ?: pfd
+
+        restartWarpRecvLoop(handle, socket, activePfd)
+
+        warpKeepaliveJob = serviceScope.launch {
+            val kaBuf = ByteArray(64)
+            while (isActive && warpSessionHandle == handle) {
+                delay(25_000L)
+                val n = WarpNative.buildKeepalive(handle, kaBuf)
+                if (n > 0) {
+                    runCatching { socket.send(DatagramPacket(kaBuf, n)) }
+                }
+            }
+        }
+    }
+
+    private fun restartWarpRecvLoop(handle: Long, socket: DatagramSocket, pfd: ParcelFileDescriptor) {
+        warpRecvJob?.cancel()
+        val tunOut = FileOutputStream(pfd.fileDescriptor)
+        warpRecvJob = serviceScope.launch {
+            val rxBuf = ByteArray(2048)
+            val ipOut = ByteArray(2048)
+            val rxPkt = DatagramPacket(rxBuf, rxBuf.size)
+            while (isActive && warpSessionHandle == handle) {
+                try {
+                    socket.receive(rxPkt)
+                    val decoded = WarpNative.decryptTransport(handle, rxBuf, rxPkt.length, ipOut)
+                    if (decoded > 0) {
+                        synchronized(tunOut) {
+                            runCatching { tunOut.write(ipOut, 0, decoded) }
+                        }
+                    }
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun reestablishTunKeepingWarp(assignedIpv4: String?): ParcelFileDescriptor? {
+        val cfg = repository.config.value
+        val builder = Builder()
+            .setSession("VeilDNS")
+            .setMtu(if (cfg.warpEnabled) VeilDefaults.WARP_MTU else 1500)
+            .addAddress(
+                if (cfg.warpEnabled && !assignedIpv4.isNullOrBlank()) assignedIpv4 else VeilDefaults.TUNNEL_LOCAL_IP,
+                32
+            )
+            .addDnsServer(VeilDefaults.TUNNEL_DNS_IP)
+            .addRoute(VeilDefaults.TUNNEL_DNS_IP, 32)
+
+        if (cfg.warpEnabled && warpSessionHandle != 0L) {
+            if (cfg.warpRoutingMode == WarpRoutingMode.GLOBAL || cfg.warpRoutingMode == WarpRoutingMode.WARP_ONLY) {
+                for ((prefix, len) in GLOBAL_PUBLIC_IPV4_CIDRS) {
+                    runCatching { builder.addRoute(prefix, len) }
+                }
+                val v6 = warpAssignedIpv6
+                if (!v6.isNullOrBlank()) {
+                    runCatching {
+                        builder.addAddress(v6, 128)
+                        builder.addRoute("2000::", 3)
+                    }
+                }
+            } else {
+                val snapshot = synchronized(dynamicWarpIps) { dynamicWarpIps.toList() }
+                for (ip in snapshot) {
+                    runCatching { builder.addRoute(ip, 32) }
+                }
+            }
+        }
+
+        runCatching { builder.addDisallowedApplication(packageName) }
+        cfg.excludedPackages.forEach { pkg ->
+            runCatching { builder.addDisallowedApplication(pkg) }
+        }
+
+        val newPfd = runCatching { builder.establish() }.getOrNull() ?: return null
+        val oldPfd = tunInterface
+        tunInterface = newPfd
+
+        packetJob?.cancel()
+        packetJob = serviceScope.launch { runPacketLoop(newPfd) }
+
+        val h = warpSessionHandle
+        val sock = warpSocket
+        if (h != 0L && sock != null) {
+            restartWarpRecvLoop(h, sock, newPfd)
+        }
+        runCatching { oldPfd?.close() }
+        return newPfd
+    }
+
+    private fun scheduleSplitRouteRefresh() {
+        if (routeRefreshJob?.isActive == true) return
+        routeRefreshJob = serviceScope.launch {
+            delay(1500L)
+            if (warpSessionHandle != 0L &&
+                repository.config.value.warpEnabled &&
+                repository.config.value.warpRoutingMode == WarpRoutingMode.SPLIT
+            ) {
+                reestablishTunKeepingWarp(warpAssignedIpv4)
+            }
+        }
+    }
+
+    private fun extractIpv4StringsFromAnswer(dns: ByteArray): List<String> {
+        if (dns.size < 12) return emptyList()
+        val qdCount = ((dns[4].toInt() and 0xFF) shl 8) or (dns[5].toInt() and 0xFF)
+        val anCount = ((dns[6].toInt() and 0xFF) shl 8) or (dns[7].toInt() and 0xFF)
+        if (anCount == 0) return emptyList()
+        var pos = 12
+        repeat(qdCount) {
+            pos = skipDnsNameBytes(dns, pos) ?: return emptyList()
+            pos += 4
+            if (pos > dns.size) return emptyList()
+        }
+        val out = mutableListOf<String>()
+        repeat(anCount) {
+            pos = skipDnsNameBytes(dns, pos) ?: return out
+            if (pos + 10 > dns.size) return out
+            val rtype = ((dns[pos].toInt() and 0xFF) shl 8) or (dns[pos + 1].toInt() and 0xFF)
+            val rclass = ((dns[pos + 2].toInt() and 0xFF) shl 8) or (dns[pos + 3].toInt() and 0xFF)
+            val rdLen = ((dns[pos + 8].toInt() and 0xFF) shl 8) or (dns[pos + 9].toInt() and 0xFF)
+            pos += 10
+            if (pos + rdLen > dns.size) return out
+            if (rtype == 1 && rclass == 1 && rdLen == 4) {
+                val a = dns[pos].toInt() and 0xFF
+                val b = dns[pos + 1].toInt() and 0xFF
+                val c = dns[pos + 2].toInt() and 0xFF
+                val d = dns[pos + 3].toInt() and 0xFF
+                out.add("$a.$b.$c.$d")
+            }
+            pos += rdLen
+        }
+        return out
+    }
+
+    private fun skipDnsNameBytes(dns: ByteArray, start: Int): Int? {
+        var pos = start
+        var jumped = 0
+        while (pos < dns.size && jumped++ < 64) {
+            val len = dns[pos].toInt() and 0xFF
+            if (len == 0) return pos + 1
+            if ((len and 0xC0) == 0xC0) return if (pos + 2 <= dns.size) pos + 2 else null
+            pos += 1 + len
+        }
+        return null
+    }
+
+    private fun stopWarpSession() {
+        routeRefreshJob?.cancel()
+        routeRefreshJob = null
+        warpRecvJob?.cancel()
+        warpRecvJob = null
+        warpKeepaliveJob?.cancel()
+        warpKeepaliveJob = null
+        val sock = warpSocket
+        warpSocket = null
+        warpAssignedIpv4 = null
+        warpAssignedIpv6 = null
+        runCatching { sock?.close() }
+        val h = warpSessionHandle
+        warpSessionHandle = 0L
+        if (h != 0L) {
+            WarpNative.destroySession(h)
+        }
+        synchronized(dynamicWarpIps) { dynamicWarpIps.clear() }
+        repository.core.clearWarpRoutes()
+        repository.setWarpStatus(WarpStatus(state = WarpConnectionState.OFF))
     }
 
     private fun runPacketLoop(pfd: ParcelFileDescriptor) {
@@ -120,6 +389,32 @@ class VeilVpnService : VpnService() {
                             forwardAndReply(reqCopy, useAi, output)
                         }
                     }
+                    NativeDnsCore.ACTION_DROP -> {
+                        val h = warpSessionHandle
+                        val sock = warpSocket
+                        if (h != 0L && sock != null && readLen >= 20) {
+                            val ipVer = (inBuf[0].toInt() ushr 4) and 0x0F
+                            val curMode = repository.config.value.warpRoutingMode
+                            val mode = if (curMode == WarpRoutingMode.GLOBAL || curMode == WarpRoutingMode.WARP_ONLY) 1 else 0
+                            val shouldSend = when (ipVer) {
+                                4 -> {
+                                    val dstIp = ((inBuf[16].toInt() and 0xFF) shl 24) or
+                                        ((inBuf[17].toInt() and 0xFF) shl 16) or
+                                        ((inBuf[18].toInt() and 0xFF) shl 8) or
+                                        (inBuf[19].toInt() and 0xFF)
+                                    core.shouldRouteIpToWarp(dstIp, nowSec, mode)
+                                }
+                                6 -> mode == 1 && readLen >= 40
+                                else -> false
+                            }
+                            if (shouldSend) {
+                                val wgLen = WarpNative.encryptTransport(h, inBuf, readLen, outBuf)
+                                if (wgLen > 0) {
+                                    runCatching { sock.send(DatagramPacket(outBuf, wgLen)) }
+                                }
+                            }
+                        }
+                    }
                     else -> Unit
                 }
             }
@@ -138,7 +433,8 @@ class VeilVpnService : VpnService() {
 
         val dnsQuery = reqPacket.copyOfRange(dnsOffset, reqPacket.size)
         val cfg = repository.config.value
-        val upstream = if (useAi) cfg.activeAiUpstream() else cfg.activeDefaultUpstream()
+        val warpOnly = cfg.warpEnabled && cfg.warpRoutingMode == WarpRoutingMode.WARP_ONLY
+        val upstream = if (useAi && !warpOnly) cfg.activeAiUpstream() else cfg.activeDefaultUpstream()
 
         val dnsResp = DohDotClient.forward(
             dnsQuery = dnsQuery,
@@ -149,9 +445,10 @@ class VeilVpnService : VpnService() {
             protectDatagram = { protect(it) }
         ) ?: return
 
-        // Cache response in C++17 LRU cache (best-effort domain extraction from qname)
+        // Cache response in C++17 LRU cache & update dynamic WARP split-routing table
         val (domain, qtype) = extractQuestion(dnsQuery)
         if (domain.isNotEmpty()) {
+            val nowSec = System.currentTimeMillis() / 1000L
             repository.core.cachePut(
                 domain = domain,
                 qtype = qtype,
@@ -159,8 +456,33 @@ class VeilVpnService : VpnService() {
                 dnsResp = dnsResp,
                 dnsRespLen = dnsResp.size,
                 ttlSec = 120,
-                nowSec = System.currentTimeMillis() / 1000L
+                nowSec = nowSec
             )
+            if (cfg.warpEnabled) {
+                val added = repository.core.recordResolvedIps(domain, dnsResp, dnsResp.size, nowSec)
+                if (added > 0 && cfg.warpRoutingMode == WarpRoutingMode.SPLIT) {
+                    val answerIps = extractIpv4StringsFromAnswer(dnsResp)
+                    var routeChanged = false
+                    synchronized(dynamicWarpIps) {
+                        for (ip in answerIps) {
+                            if (dynamicWarpIps.size >= 256) break
+                            val parts = ip.split('.')
+                            if (parts.size == 4) {
+                                val ipInt = (parts[0].toInt() shl 24) or
+                                    (parts[1].toInt() shl 16) or
+                                    (parts[2].toInt() shl 8) or
+                                    parts[3].toInt()
+                                if (repository.core.shouldRouteIpToWarp(ipInt, nowSec, 0)) {
+                                    if (dynamicWarpIps.add(ip)) routeChanged = true
+                                }
+                            }
+                        }
+                    }
+                    if (routeChanged) {
+                        scheduleSplitRouteRefresh()
+                    }
+                }
+            }
         }
 
         val replyPacket = wrapIpv4UdpReply(reqPacket, ipHeaderLen, dnsResp) ?: return
@@ -230,10 +552,13 @@ class VeilVpnService : VpnService() {
     }
 
     private fun stopTunnel() {
+        stopWarpSession()
         packetJob?.cancel()
         packetJob = null
+        serviceScope.coroutineContext.cancelChildren()
         runCatching { tunInterface?.close() }
         tunInterface = null
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         repository.setVpnActive(false)
     }
 
@@ -271,7 +596,25 @@ class VeilVpnService : VpnService() {
     companion object {
         const val ACTION_START = "dev.shelt33r.veildns.START_VPN"
         const val ACTION_STOP = "dev.shelt33r.veildns.STOP_VPN"
+        const val ACTION_RECONFIGURE = "dev.shelt33r.veildns.RECONFIGURE_VPN"
         private const val CHANNEL_ID = "veildns_vpn"
         private const val NOTIFICATION_ID = 1001
+
+        // Public IPv4 space excluding 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, 224/3.
+        private val GLOBAL_PUBLIC_IPV4_CIDRS: List<Pair<String, Int>> = listOf(
+            "1.0.0.0" to 8, "2.0.0.0" to 7, "4.0.0.0" to 6, "8.0.0.0" to 7,
+            "11.0.0.0" to 8, "12.0.0.0" to 6, "16.0.0.0" to 4, "32.0.0.0" to 3,
+            "64.0.0.0" to 3, "96.0.0.0" to 6, "100.0.0.0" to 10, "100.128.0.0" to 9,
+            "101.0.0.0" to 8, "102.0.0.0" to 7, "104.0.0.0" to 5, "112.0.0.0" to 4,
+            "128.0.0.0" to 3, "160.0.0.0" to 5, "168.0.0.0" to 8, "169.0.0.0" to 9,
+            "169.128.0.0" to 10, "169.192.0.0" to 11, "169.224.0.0" to 12, "169.240.0.0" to 13,
+            "169.248.0.0" to 14, "169.252.0.0" to 15, "169.255.0.0" to 16,
+            "170.0.0.0" to 7, "172.0.0.0" to 12, "172.32.0.0" to 11, "172.64.0.0" to 10,
+            "172.128.0.0" to 9, "173.0.0.0" to 8, "174.0.0.0" to 7, "176.0.0.0" to 4,
+            "192.0.0.0" to 9, "192.128.0.0" to 11, "192.160.0.0" to 13, "192.169.0.0" to 16,
+            "192.170.0.0" to 15, "192.172.0.0" to 14, "192.176.0.0" to 12, "192.192.0.0" to 10,
+            "193.0.0.0" to 8, "194.0.0.0" to 7, "196.0.0.0" to 6, "200.0.0.0" to 5,
+            "208.0.0.0" to 4
+        )
     }
 }

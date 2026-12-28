@@ -42,11 +42,14 @@ struct DesktopConfig {
     bool blockQuicFirewall = false;
     bool minimizeToTray = true;
     bool autostart = false;
+    bool warpEnabled = false;
+    std::string warpRoutingMode = "split";
+    int warpMtu = 1280;
 
     std::string aiUpstreamId = "magicdns";
     DnsUpstream customAiUpstream{
         "custom_ai", "Custom AI DNS", "doh",
-        "https://dns.comss.one/dns-query", "94.140.14.14", 443, true
+        "https://dns.magicdns.ru/dns-query", "217.144.190.216", 443, true
     };
     std::string defaultUpstreamId = "cloudflare";
     DnsUpstream customDefaultUpstream{

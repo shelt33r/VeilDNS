@@ -26,6 +26,7 @@ struct RootView: View {
     @EnvironmentObject private var controller: DnsController
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: VeilTab = .home
+    @State private var visitedTabs: Set<VeilTab> = [.home]
     @State private var refreshTimer: Timer? = nil
 
     private var s: VeilStrings { VeilStrings(controller.config.language) }
@@ -35,11 +36,27 @@ struct RootView: View {
             VeilTheme.bg(oled: controller.config.oledMode)
                 .ignoresSafeArea()
 
-            Group {
-                switch selectedTab {
-                case .home: HomeView()
-                case .domains: DomainsView()
-                case .logs: LogsSettingsView()
+            ZStack {
+                if visitedTabs.contains(.home) {
+                    let active = (selectedTab == .home)
+                    HomeView()
+                        .opacity(active ? 1 : 0)
+                        .allowsHitTesting(active)
+                        .zIndex(active ? 1 : 0)
+                }
+                if visitedTabs.contains(.domains) {
+                    let active = (selectedTab == .domains)
+                    DomainsView()
+                        .opacity(active ? 1 : 0)
+                        .allowsHitTesting(active)
+                        .zIndex(active ? 1 : 0)
+                }
+                if visitedTabs.contains(.logs) {
+                    let active = (selectedTab == .logs)
+                    LogsSettingsView()
+                        .opacity(active ? 1 : 0)
+                        .allowsHitTesting(active)
+                        .zIndex(active ? 1 : 0)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -73,7 +90,8 @@ struct RootView: View {
                 stopTimer()
             }
         }
-        .onChange(of: selectedTab) { _ in
+        .onChange(of: selectedTab) { next in
+            visitedTabs.insert(next)
             startTimerIfActive()
         }
     }

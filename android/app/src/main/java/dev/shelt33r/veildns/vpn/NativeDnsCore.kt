@@ -4,8 +4,13 @@ import dev.shelt33r.veildns.data.DnsLogAction
 import dev.shelt33r.veildns.data.DnsLogEntry
 import dev.shelt33r.veildns.data.DnsStats
 import org.json.JSONArray
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 class NativeDnsCore(cacheCapacity: Int = 2048) {
+    private val handleLock = ReentrantReadWriteLock()
+    @Volatile
     private var handle: Long = 0L
 
     init {
@@ -71,10 +76,10 @@ class NativeDnsCore(cacheCapacity: Int = 2048) {
         nowSec: Long,
         outPacket: ByteArray,
         outMeta: IntArray
-    ): Int {
+    ): Int = handleLock.read {
         val h = handle
-        if (h == 0L) return ACTION_DROP
-        return nativeProcessIpPacket(h, inPacket, inLen, nowSec, outPacket, outMeta)
+        if (h == 0L || inLen <= 0 || inLen > inPacket.size) return@read ACTION_DROP
+        nativeProcessIpPacket(h, inPacket, inLen, nowSec, outPacket, outMeta)
     }
 
     fun cachePut(
@@ -85,23 +90,25 @@ class NativeDnsCore(cacheCapacity: Int = 2048) {
         dnsRespLen: Int,
         ttlSec: Int,
         nowSec: Long
-    ): Boolean {
+    ): Boolean = handleLock.read {
         val h = handle
-        if (h == 0L) return false
-        return nativeCachePut(h, domain, qtype, qclass, dnsResp, dnsRespLen, ttlSec, nowSec)
+        if (h == 0L || dnsRespLen <= 0 || dnsRespLen > dnsResp.size) return@read false
+        nativeCachePut(h, domain, qtype, qclass, dnsResp, dnsRespLen, ttlSec, nowSec)
     }
 
     @Synchronized
     fun clearCache() {
-        if (handle != 0L) nativeCacheClear(handle)
+        handleLock.read {
+            if (handle != 0L) nativeCacheClear(handle)
+        }
     }
 
-    fun getStats(): DnsStats {
+    fun getStats(): DnsStats = handleLock.read {
         val h = handle
-        if (h == 0L) return DnsStats()
-        val a = nativeGetStats(h) ?: return DnsStats()
-        if (a.size < 11) return DnsStats()
-        return DnsStats(
+        if (h == 0L) return@read DnsStats()
+        val a = nativeGetStats(h) ?: return@read DnsStats()
+        if (a.size < 11) return@read DnsStats()
+        DnsStats(
             totalQueries = a[0],
             adsBlocked = a[1],
             aiRouted = a[2],
@@ -116,10 +123,10 @@ class NativeDnsCore(cacheCapacity: Int = 2048) {
         )
     }
 
-    fun getRecentLogs(maxEntries: Int = 100): List<DnsLogEntry> {
+    fun getRecentLogs(maxEntries: Int = 100): List<DnsLogEntry> = handleLock.read {
         val h = handle
-        if (h == 0L) return emptyList()
-        return runCatching {
+        if (h == 0L) return@read emptyList()
+        runCatching {
             val raw = nativeGetRecentLogsJson(h, maxEntries) ?: "[]"
             val arr = JSONArray(raw)
             buildList {
@@ -140,14 +147,54 @@ class NativeDnsCore(cacheCapacity: Int = 2048) {
 
     @Synchronized
     fun clearLogs() {
-        if (handle != 0L) nativeClearLogs(handle)
+        handleLock.read {
+            if (handle != 0L) nativeClearLogs(handle)
+        }
+    }
+
+    fun recordResolvedIps(
+        domain: String,
+        dnsResp: ByteArray,
+        dnsRespLen: Int,
+        nowSec: Long
+    ): Int = handleLock.read {
+        val h = handle
+        if (h == 0L || domain.isEmpty() || dnsRespLen <= 0 || dnsRespLen > dnsResp.size) return@read 0
+        nativeRecordResolvedIps(h, domain, dnsResp, dnsRespLen, nowSec)
+    }
+
+    fun shouldRouteIpToWarp(ipv4HostOrder: Int, nowSec: Long, warpMode: Int): Boolean = handleLock.read {
+        val h = handle
+        if (h == 0L) return@read false
+        nativeShouldRouteIpToWarp(h, ipv4HostOrder, nowSec, warpMode)
+    }
+
+    fun clearWarpRoutes() = handleLock.read {
+        val h = handle
+        if (h != 0L) nativeClearWarpRoutes(h)
+    }
+
+    fun searchRules(listType: Int, query: String, offset: Int, limit: Int): Pair<Int, List<String>> = handleLock.read {
+        val h = handle
+        if (h == 0L) return@read 0 to emptyList()
+        val raw = nativeSearchRules(h, listType, query, offset, limit) ?: return@read 0 to emptyList()
+        val sep = raw.indexOf('\t')
+        if (sep < 0) return@read 0 to emptyList()
+        val total = raw.substring(0, sep).toIntOrNull() ?: 0
+        val body = raw.substring(sep + 1)
+        val items = if (body.isEmpty()) emptyList() else body.split('\n').filter { it.isNotEmpty() }
+        total to items
     }
 
     @Synchronized
     fun destroy() {
-        if (handle != 0L) {
-            nativeDestroy(handle)
+        val toDestroy = handleLock.write {
+            val h = handle
             handle = 0L
+            h
+        }
+        if (toDestroy != 0L) {
+            nativeDestroy(toDestroy)
         }
     }
 
@@ -190,6 +237,28 @@ class NativeDnsCore(cacheCapacity: Int = 2048) {
     private external fun nativeGetStats(handle: Long): LongArray?
     private external fun nativeGetRecentLogsJson(handle: Long, maxEntries: Int): String?
     private external fun nativeClearLogs(handle: Long)
+    private external fun nativeRecordResolvedIps(
+        handle: Long,
+        domain: String,
+        dnsResp: ByteArray,
+        dnsRespLen: Int,
+        nowSec: Long
+    ): Int
+    private external fun nativeShouldRouteIpToWarp(
+        handle: Long,
+        ipv4HostOrder: Int,
+        nowSec: Long,
+        warpMode: Int
+    ): Boolean
+    private external fun nativeClearWarpRoutes(handle: Long)
+    private external fun nativeIsExcludedLocalIpv4(ipv4HostOrder: Int): Boolean
+    private external fun nativeSearchRules(
+        handle: Long,
+        listType: Int,
+        query: String,
+        offset: Int,
+        limit: Int
+    ): String?
 
     companion object {
         const val ACTION_DROP = 0

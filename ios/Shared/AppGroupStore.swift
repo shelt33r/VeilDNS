@@ -25,7 +25,11 @@ final class AppGroupStore {
               let cfg = try? JSONDecoder().decode(VeilConfig.self, from: data) else {
             return VeilConfig()
         }
-        return cfg
+        let migrated = cfg.migrated()
+        if migrated != cfg {
+            saveConfig(migrated)
+        }
+        return migrated
     }
 
     func saveStats(_ stats: VeilStats) {

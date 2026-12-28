@@ -3,6 +3,9 @@ package dev.shelt33r.veildns.data
 import android.content.Context
 import dev.shelt33r.veildns.vpn.DohDotClient
 import dev.shelt33r.veildns.vpn.NativeDnsCore
+import dev.shelt33r.veildns.vpn.WarpClient
+import dev.shelt33r.veildns.vpn.WarpCredentialStore
+import dev.shelt33r.veildns.vpn.WarpCredentials
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,12 +29,16 @@ class VeilRepository private constructor(private val appContext: Context) {
 
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val core by lazy { NativeDnsCore(2048) }
+    private val warpCredStore by lazy { WarpCredentialStore(appContext) }
 
     private val _config = MutableStateFlow(loadPersistedConfig())
     val config: StateFlow<VeilConfig> = _config.asStateFlow()
 
     private val _vpnActive = MutableStateFlow(false)
     val vpnActive: StateFlow<Boolean> = _vpnActive.asStateFlow()
+
+    private val _warpStatus = MutableStateFlow(WarpStatus())
+    val warpStatus: StateFlow<WarpStatus> = _warpStatus.asStateFlow()
 
     private val _stats = MutableStateFlow(DnsStats())
     val stats: StateFlow<DnsStats> = _stats.asStateFlow()
@@ -56,7 +63,36 @@ class VeilRepository private constructor(private val appContext: Context) {
 
     fun setVpnActive(active: Boolean) {
         _vpnActive.value = active
+        if (!active) {
+            _warpStatus.value = WarpStatus(state = WarpConnectionState.OFF)
+        }
         refreshTelemetry()
+    }
+
+    fun setWarpStatus(status: WarpStatus) {
+        _warpStatus.value = status
+    }
+
+    suspend fun ensureWarpCredentials(forceRegenerate: Boolean = false): Result<WarpCredentials> =
+        withContext(Dispatchers.IO) {
+            if (!forceRegenerate) {
+                warpCredStore.load()?.let { return@withContext Result.success(it) }
+            }
+            WarpClient.registerNewAccount().onSuccess { creds ->
+                warpCredStore.save(creds)
+            }
+        }
+
+    suspend fun regenerateWarpCredentials(): Result<WarpCredentials> =
+        ensureWarpCredentials(forceRegenerate = true)
+
+    suspend fun searchRulesOffMain(
+        listType: Int,
+        query: String,
+        offset: Int,
+        limit: Int
+    ): Pair<Int, List<String>> = withContext(Dispatchers.Default) {
+        core.searchRules(listType, query, offset, limit)
     }
 
     fun showBanner(message: String) {
@@ -70,8 +106,8 @@ class VeilRepository private constructor(private val appContext: Context) {
     fun updateConfig(transform: (VeilConfig) -> VeilConfig) {
         val updated = transform(_config.value)
         _config.value = updated
-        persistConfig(updated)
         initScope.launch {
+            persistConfig(updated)
             applyConfigToCore(updated)
             refreshTelemetry()
         }
@@ -81,9 +117,11 @@ class VeilRepository private constructor(private val appContext: Context) {
         val parsed = ConfigCodec.decode(raw)
         return parsed.map { cfg ->
             _config.value = cfg
-            persistConfig(cfg)
-            applyConfigToCore(cfg)
-            refreshTelemetry()
+            initScope.launch {
+                persistConfig(cfg)
+                applyConfigToCore(cfg)
+                refreshTelemetry()
+            }
         }
     }
 
@@ -217,10 +255,11 @@ class VeilRepository private constructor(private val appContext: Context) {
     }
 
     private fun applyConfigToCore(cfg: VeilConfig) {
+        val warpOnly = cfg.warpEnabled && cfg.warpRoutingMode == WarpRoutingMode.WARP_ONLY
         core.setFlags(
             adBlockEnabled = cfg.adBlockEnabled,
-            aiSplitEnabled = cfg.aiSplitEnabled,
-            antiLeakEnabled = cfg.antiLeakEnabled,
+            aiSplitEnabled = if (warpOnly) false else cfg.aiSplitEnabled,
+            antiLeakEnabled = if (warpOnly) false else cfg.antiLeakEnabled,
             tlsFragmentEnabled = cfg.tlsFragmentEnabled,
             tlsFragmentSize = cfg.tlsFragmentSize
         )
@@ -228,11 +267,17 @@ class VeilRepository private constructor(private val appContext: Context) {
         val combinedAiText = buildString {
             append(cfg.aiDomains.joinToString("\n"))
             cfg.aiCategories.filter { it.enabled }.forEach { cat ->
-                val file = File(aiCategoriesDir, "${cat.id}.txt")
-                if (file.exists() && file.length() > 0L) {
-                    runCatching {
-                        append('\n')
-                        append(file.readText())
+                val builtin = VeilDefaults.BUILTIN_CATEGORY_DOMAINS[cat.id]
+                if (builtin != null) {
+                    append('\n')
+                    append(builtin.joinToString("\n"))
+                } else {
+                    val file = File(aiCategoriesDir, "${cat.id}.txt")
+                    if (file.exists() && file.length() > 0L) {
+                        runCatching {
+                            append('\n')
+                            append(file.readText())
+                        }
                     }
                 }
             }

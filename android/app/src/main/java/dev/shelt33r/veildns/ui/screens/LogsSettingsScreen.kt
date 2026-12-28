@@ -42,11 +42,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.shelt33r.veildns.data.DnsLogAction
 import dev.shelt33r.veildns.data.VeilRepository
+import dev.shelt33r.veildns.data.WarpRoutingMode
 import dev.shelt33r.veildns.ui.theme.LocalStrings
 import dev.shelt33r.veildns.ui.theme.VeilColors
 import dev.shelt33r.veildns.ui.theme.veilCard
 import dev.shelt33r.veildns.vpn.NativeDnsCore
+import dev.shelt33r.veildns.vpn.VeilVpnService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.LaunchedEffect
 
 @Composable
 fun LogsSettingsScreen(repository: VeilRepository) {
@@ -54,20 +59,27 @@ fun LogsSettingsScreen(repository: VeilRepository) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val config by repository.config.collectAsState()
+    val vpnActive by repository.vpnActive.collectAsState()
+    val warpStatus by repository.warpStatus.collectAsState()
     val logs by repository.logs.collectAsState()
 
     var diagText by remember { mutableStateOf<String?>(null) }
     var showSplitApps by remember { mutableStateOf(false) }
+    var installedApps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var isRegeneratingWarp by remember { mutableStateOf(false) }
 
-    val installedApps = remember(showSplitApps) {
-        if (!showSplitApps) emptyList()
-        else {
-            val pm = context.packageManager
-            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            pm.queryIntentActivities(intent, 0)
-                .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
-                .distinctBy { it.first }
-                .sortedBy { it.second.lowercase() }
+    LaunchedEffect(showSplitApps) {
+        if (!showSplitApps) {
+            installedApps = emptyList()
+        } else {
+            installedApps = withContext(Dispatchers.Default) {
+                val pm = context.packageManager
+                val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                pm.queryIntentActivities(intent, 0)
+                    .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+                    .distinctBy { it.first }
+                    .sortedBy { it.second.lowercase() }
+            }
         }
     }
 
@@ -157,6 +169,88 @@ fun LogsSettingsScreen(repository: VeilRepository) {
         }
 
         // Settings
+        item(key = "warp_settings") {
+            Column(
+                modifier = Modifier.fillMaxWidth().veilCard(16.dp).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(s.warpModeTitle, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(s.warpMtuLabel, style = VeilColors.TechMonoStyle.copy(color = VeilColors.AiBlue))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(
+                        WarpRoutingMode.SPLIT to s.warpModeSplit,
+                        WarpRoutingMode.GLOBAL to s.warpModeGlobal,
+                        WarpRoutingMode.WARP_ONLY to s.warpModeOnly
+                    ).forEach { (mode, label) ->
+                        val selected = config.warpRoutingMode == mode
+                        Text(
+                            text = label,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) VeilColors.AiBlue else VeilColors.ElevatedSurface)
+                                .clickable {
+                                    repository.updateConfig { it.copy(warpRoutingMode = mode) }
+                                    if (vpnActive && config.warpEnabled) {
+                                        val reconf = Intent(context, VeilVpnService::class.java).apply {
+                                            action = VeilVpnService.ACTION_RECONFIGURE
+                                        }
+                                        runCatching { context.startService(reconf) }
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+                if (warpStatus.endpoint.isNotBlank() || warpStatus.colo.isNotBlank()) {
+                    Text(
+                        text = buildString {
+                            if (warpStatus.colo.isNotBlank()) append("${s.warpColoPrefix}: ${warpStatus.colo}")
+                            if (warpStatus.endpoint.isNotBlank()) {
+                                if (isNotEmpty()) append(" • ")
+                                append(warpStatus.endpoint)
+                            }
+                        },
+                        style = VeilColors.TechMonoStyle
+                    )
+                }
+                Button(
+                    onClick = {
+                        if (isRegeneratingWarp) return@Button
+                        isRegeneratingWarp = true
+                        scope.launch {
+                            val res = repository.regenerateWarpCredentials()
+                            isRegeneratingWarp = false
+                            repository.showBanner(
+                                if (res.isSuccess) s.warpKeysRegenerated
+                                else "${s.warpStatusError}: ${res.exceptionOrNull()?.message.orEmpty()}"
+                            )
+                            if (res.isSuccess && vpnActive && config.warpEnabled) {
+                                val reconf = Intent(context, VeilVpnService::class.java).apply {
+                                    action = VeilVpnService.ACTION_RECONFIGURE
+                                }
+                                runCatching { context.startService(reconf) }
+                            }
+                        }
+                    },
+                    enabled = !isRegeneratingWarp,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = VeilColors.ElevatedSurface)
+                ) {
+                    Text(s.warpRegenerateKeys, color = Color.White, fontSize = 12.sp)
+                }
+            }
+        }
+
         item {
             Column(
                 modifier = Modifier.fillMaxWidth().veilCard(16.dp).padding(14.dp),

@@ -12,6 +12,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import dev.shelt33r.veildns.data.VeilRepository
 import dev.shelt33r.veildns.ui.screens.RootScreen
 import dev.shelt33r.veildns.ui.theme.LocalOledMode
@@ -37,11 +40,18 @@ class MainActivity : ComponentActivity() {
         repository = VeilRepository.get(this)
 
         setContent {
-            val config by repository.config.collectAsState()
-            val strings = veilStringsFor(config.language)
+            val themeStateFlow = remember {
+                repository.config.map { it.language to it.oledMode }.distinctUntilChanged()
+            }
+            val themeState by themeStateFlow.collectAsState(
+                initial = repository.config.value.language to repository.config.value.oledMode
+            )
+            val language = themeState.first
+            val oledMode = themeState.second
+            val strings = remember(language) { veilStringsFor(language) }
 
             CompositionLocalProvider(
-                LocalOledMode provides config.oledMode,
+                LocalOledMode provides oledMode,
                 LocalStrings provides strings
             ) {
                 VeilTheme {
@@ -59,13 +69,15 @@ class MainActivity : ComponentActivity() {
             val stopIntent = Intent(this, VeilVpnService::class.java).apply {
                 action = VeilVpnService.ACTION_STOP
             }
-            startService(stopIntent)
+            runCatching { startService(stopIntent) }
         } else {
-            val prepare = VpnService.prepare(this)
-            if (prepare != null) {
-                vpnPermissionLauncher.launch(prepare)
-            } else {
-                startVpnService()
+            runCatching {
+                val prepare = VpnService.prepare(this)
+                if (prepare != null) {
+                    vpnPermissionLauncher.launch(prepare)
+                } else {
+                    startVpnService()
+                }
             }
         }
     }
@@ -74,10 +86,12 @@ class MainActivity : ComponentActivity() {
         val intent = Intent(this, VeilVpnService::class.java).apply {
             action = VeilVpnService.ACTION_START
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
         }
     }
 }

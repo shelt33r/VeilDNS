@@ -21,20 +21,21 @@ final class DohDotTransport {
     func forward(dnsQuery: Data,
                  upstream: DnsUpstream,
                  tlsFragmentEnabled: Bool,
-                 tlsFragmentSize: Int) async -> Data? {
+                 tlsFragmentSize: Int,
+                 timeout: TimeInterval = 4.5) async -> Data? {
         switch upstream.protocolType {
         case .doh:
-            return await forwardDoh(dnsQuery: dnsQuery, upstream: upstream)
+            return await forwardDoh(dnsQuery: dnsQuery, upstream: upstream, timeout: timeout)
         case .dot:
-            return await forwardDot(dnsQuery: dnsQuery, upstream: upstream)
+            return await forwardDot(dnsQuery: dnsQuery, upstream: upstream, timeout: timeout)
         case .system:
             return nil
         }
     }
 
-    private func forwardDoh(dnsQuery: Data, upstream: DnsUpstream) async -> Data? {
+    private func forwardDoh(dnsQuery: Data, upstream: DnsUpstream, timeout: TimeInterval = 4.5) async -> Data? {
         guard let url = URL(string: upstream.endpoint) else { return nil }
-        var request = URLRequest(url: url, timeoutInterval: 4.5)
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/dns-message", forHTTPHeaderField: "Content-Type")
         request.setValue("application/dns-message", forHTTPHeaderField: "Accept")
@@ -49,7 +50,7 @@ final class DohDotTransport {
         }
     }
 
-    private func forwardDot(dnsQuery: Data, upstream: DnsUpstream) async -> Data? {
+    private func forwardDot(dnsQuery: Data, upstream: DnsUpstream, timeout: TimeInterval = 4.5) async -> Data? {
         let host = upstream.bootstrapIp.isEmpty
             ? upstream.endpoint.replacingOccurrences(of: "tls://", with: "")
             : upstream.bootstrapIp
@@ -63,6 +64,7 @@ final class DohDotTransport {
             let finish: (Data?) -> Void = { data in
                 guard !resumed else { return }
                 resumed = true
+                conn.stateUpdateHandler = nil
                 conn.cancel()
                 continuation.resume(returning: data)
             }
@@ -93,7 +95,7 @@ final class DohDotTransport {
                 }
             }
             conn.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + 4.5) { finish(nil) }
+            queue.asyncAfter(deadline: .now() + timeout) { finish(nil) }
         }
     }
 
@@ -125,7 +127,8 @@ final class DohDotTransport {
             dnsQuery: query,
             upstream: upstream,
             tlsFragmentEnabled: tlsFragmentEnabled,
-            tlsFragmentSize: tlsFragmentSize
+            tlsFragmentSize: tlsFragmentSize,
+            timeout: 3.0
         ), resp.count >= 12 else { return nil }
         return max(1, Int(Date().timeIntervalSince(start) * 1000))
     }
@@ -139,6 +142,7 @@ final class DohDotTransport {
             let finish: (Bool) -> Void = { ok in
                 guard !resumed else { return }
                 resumed = true
+                conn.stateUpdateHandler = nil
                 conn.cancel()
                 continuation.resume(returning: ok)
             }

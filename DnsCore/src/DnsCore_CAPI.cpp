@@ -1,6 +1,8 @@
 #include "DnsCore/DnsCore_CAPI.h"
 #include "DnsCore/SplitRouter.hpp"
 #include "DnsCore/TlsFragmenter.hpp"
+#include "DnsCore/WarpCrypto.hpp"
+#include "DnsCore/WarpSession.hpp"
 
 #include <cstring>
 
@@ -225,6 +227,128 @@ const char* veildns_default_ai_domain_at(size_t index) {
     const char* const* list = veildns::SplitRouter::defaultAiDomains(count);
     if (index >= count) return nullptr;
     return list[index];
+}
+
+size_t veildns_record_resolved_ips(VeilDnsHandle handle,
+                                   const char* domain,
+                                   const uint8_t* dns_resp,
+                                   size_t dns_resp_len,
+                                   uint64_t now_sec) {
+    if (!handle || !domain || !dns_resp) return 0;
+    return handle->router.recordResolvedIps(domain, dns_resp, dns_resp_len, now_sec);
+}
+
+int32_t veildns_should_route_ip_to_warp(VeilDnsHandle handle,
+                                        uint32_t ipv4_host_order,
+                                        uint64_t now_sec,
+                                        int32_t warp_mode) {
+    if (!handle) return 0;
+    return handle->router.shouldRouteIpToWarp(ipv4_host_order, now_sec, warp_mode) ? 1 : 0;
+}
+
+void veildns_clear_warp_routes(VeilDnsHandle handle) {
+    if (!handle) return;
+    handle->router.clearWarpRoutes();
+}
+
+int32_t veildns_is_excluded_local_ipv4(uint32_t ipv4_host_order) {
+    return veildns::IpRouteTable::isExcludedLocalIpv4(ipv4_host_order) ? 1 : 0;
+}
+
+size_t veildns_search_rules(VeilDnsHandle handle,
+                            int32_t list_type,
+                            const char* query,
+                            size_t offset,
+                            size_t limit,
+                            char* out_buf,
+                            size_t out_cap) {
+    if (!handle) return 0;
+    std::string lines;
+    const size_t total = handle->router.searchRules(
+        list_type,
+        query ? std::string_view(query) : std::string_view{},
+        offset,
+        limit,
+        lines);
+    if (out_buf && out_cap > 0) {
+        const size_t n = lines.size() < (out_cap - 1) ? lines.size() : (out_cap - 1);
+        if (n > 0) std::memcpy(out_buf, lines.data(), n);
+        out_buf[n] = '\0';
+    }
+    return total;
+}
+
+struct VeilWarpSession {
+    veildns::warp::WarpSession session;
+    VeilWarpSession(const uint8_t priv[32], const uint8_t peer[32], const uint8_t res[3])
+        : session(priv, peer, res) {}
+};
+
+void veildns_warp_generate_keypair(const uint8_t random_seed32[32],
+                                   uint8_t out_priv32[32],
+                                   uint8_t out_pub32[32]) {
+    if (!random_seed32 || !out_priv32 || !out_pub32) return;
+    std::memcpy(out_priv32, random_seed32, 32);
+    veildns::warp::x25519Clamp(out_priv32);
+    veildns::warp::x25519Base(out_pub32, out_priv32);
+}
+
+VeilWarpHandle veildns_warp_create(const uint8_t static_priv32[32],
+                                   const uint8_t peer_pub32[32],
+                                   const uint8_t reserved3[3]) {
+    if (!static_priv32 || !peer_pub32) return nullptr;
+    static const uint8_t kZero[3] = {0, 0, 0};
+    return new (std::nothrow) VeilWarpSession(static_priv32, peer_pub32, reserved3 ? reserved3 : kZero);
+}
+
+void veildns_warp_destroy(VeilWarpHandle handle) {
+    delete handle;
+}
+
+int32_t veildns_warp_build_handshake_init(VeilWarpHandle handle,
+                                          const uint8_t eph_priv32[32],
+                                          uint32_t sender_index,
+                                          uint64_t unix_sec,
+                                          uint32_t unix_nsec,
+                                          uint8_t out_packet148[148]) {
+    if (!handle || !eph_priv32 || !out_packet148) return 0;
+    return handle->session.buildHandshakeInit(out_packet148, eph_priv32, sender_index, unix_sec, unix_nsec) ? 1 : 0;
+}
+
+int32_t veildns_warp_process_handshake_resp(VeilWarpHandle handle,
+                                            const uint8_t* in_packet,
+                                            size_t in_len) {
+    if (!handle || !in_packet || in_len < veildns::warp::WarpSession::kHandshakeRespSize) return 0;
+    return handle->session.processHandshakeResponse(in_packet, in_len) ? 1 : 0;
+}
+
+size_t veildns_warp_encrypt_transport(VeilWarpHandle handle,
+                                      const uint8_t* in_ip,
+                                      size_t in_len,
+                                      uint8_t* out_packet,
+                                      size_t out_cap) {
+    if (!handle || !out_packet) return 0;
+    return handle->session.encryptTransport(in_ip, in_len, out_packet, out_cap);
+}
+
+int32_t veildns_warp_decrypt_transport(VeilWarpHandle handle,
+                                       const uint8_t* in_packet,
+                                       size_t in_len,
+                                       uint8_t* out_ip,
+                                       size_t out_cap) {
+    if (!handle || !in_packet || !out_ip) return -1;
+    return handle->session.decryptTransport(in_packet, in_len, out_ip, out_cap);
+}
+
+size_t veildns_warp_build_keepalive(VeilWarpHandle handle,
+                                    uint8_t* out_packet,
+                                    size_t out_cap) {
+    if (!handle || !out_packet) return 0;
+    return handle->session.buildKeepalive(out_packet, out_cap);
+}
+
+int32_t veildns_warp_is_established(VeilWarpHandle handle) {
+    return (handle && handle->session.isEstablished()) ? 1 : 0;
 }
 
 } // extern "C"

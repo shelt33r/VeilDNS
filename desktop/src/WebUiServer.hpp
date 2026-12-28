@@ -4,6 +4,7 @@
 #include "LocalDnsServer.hpp"
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -37,8 +38,11 @@ private:
     std::mutex stateMutex_;
 
     std::atomic<bool> running_{false};
-    std::atomic<uintptr_t> listenSock_{0};
+    std::atomic<uintptr_t> listenSock_{static_cast<uintptr_t>(~static_cast<uintptr_t>(0))};
     std::thread acceptThread_;
+    std::atomic<int> activeClients_{0};
+    std::mutex clientMtx_;
+    std::condition_variable clientCv_;
 };
 
 } // namespace desktop

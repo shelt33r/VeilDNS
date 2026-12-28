@@ -20,8 +20,8 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 object DohDotClient {
-    private const val CONNECT_TIMEOUT_MS = 4500
-    private const val READ_TIMEOUT_MS = 4500
+    private const val CONNECT_TIMEOUT_MS = 3000
+    private const val READ_TIMEOUT_MS = 3000
 
     fun forward(
         dnsQuery: ByteArray,
@@ -135,7 +135,15 @@ object DohDotClient {
                 DataInputStream(input).readFully(body)
                 body
             } else {
-                input.readBytes()
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    if (out.size() + read > 65536) return null
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
             }
         }
     }

@@ -1,6 +1,7 @@
 #include "WebUiServer.hpp"
 #include "DnsTransport.hpp"
 #include "EmbeddedUi.hpp"
+#include "WarpDesktop.hpp"
 #include "WindowsSystem.hpp"
 
 #include <winsock2.h>
@@ -106,9 +107,12 @@ bool WebUiServer::start() {
 
 void WebUiServer::stop() {
     if (!running_.exchange(false)) return;
-    uintptr_t s = listenSock_.exchange(0);
-    if (s != 0) closesocket(static_cast<SOCKET>(s));
+    const uintptr_t kInvalid = static_cast<uintptr_t>(INVALID_SOCKET);
+    uintptr_t s = listenSock_.exchange(kInvalid);
+    if (s != kInvalid) closesocket(static_cast<SOCKET>(s));
     if (acceptThread_.joinable()) acceptThread_.join();
+    std::unique_lock<std::mutex> lk(clientMtx_);
+    clientCv_.wait(lk, [this]() { return activeClients_.load() == 0; });
 }
 
 void WebUiServer::acceptLoop() {
@@ -119,7 +123,19 @@ void WebUiServer::acceptLoop() {
             if (!running_.load()) break;
             continue;
         }
-        std::thread([this, c]() { handleClient(static_cast<uintptr_t>(c)); }).detach();
+        activeClients_.fetch_add(1);
+        std::thread([this, c]() {
+            struct ClientGuard {
+                WebUiServer* self;
+                ~ClientGuard() {
+                    if (self->activeClients_.fetch_sub(1) == 1) {
+                        std::lock_guard<std::mutex> lk(self->clientMtx_);
+                        self->clientCv_.notify_all();
+                    }
+                }
+            } guard{this};
+            handleClient(static_cast<uintptr_t>(c));
+        }).detach();
     }
 }
 
@@ -333,6 +349,8 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
         jsonExtractBool(body, "autostart", config_.autostart);
         jsonExtractBool(body, "minimizeToTray", config_.minimizeToTray);
         jsonExtractBool(body, "loggingEnabled", config_.loggingEnabled);
+        jsonExtractBool(body, "warpEnabled", config_.warpEnabled);
+        jsonExtractString(body, "warpRoutingMode", config_.warpRoutingMode);
         WindowsSystem::setAutostart(config_.autostart);
         saveConfigToDisk(config_);
         reloadCoreRules();
@@ -478,6 +496,33 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
             saveConfigToDisk(config_);
         }
         return "{\"ok\":true}";
+    }
+
+    if (path == "/api/warp/status") {
+        veildns::desktop::DesktopWarpCredentials creds;
+        bool hasCreds = veildns::desktop::WarpDesktop::loadCredentialsDpapi(creds);
+        bool wintun = veildns::desktop::WarpDesktop::isWintunAvailable();
+        std::ostringstream oss;
+        oss << "{\"ok\":true,\"enabled\":" << (config_.warpEnabled ? "true" : "false")
+            << ",\"mode\":\"" << jsonEscape(config_.warpRoutingMode) << "\""
+            << ",\"mtu\":" << config_.warpMtu
+            << ",\"registered\":" << (hasCreds ? "true" : "false")
+            << ",\"wintun\":" << (wintun ? "true" : "false")
+            << ",\"endpoint\":\"" << jsonEscape(creds.endpointHost) << ":" << creds.endpointPort << "\"}";
+        return oss.str();
+    }
+
+    if (path == "/api/warp/regenerate") {
+        veildns::desktop::DesktopWarpCredentials creds;
+        std::string err;
+        if (!veildns::desktop::WarpDesktop::registerNewAccount(creds, err)) {
+            return std::string("{\"ok\":false,\"message\":\"") + jsonEscape(err) + "\"}";
+        }
+        std::string colo = veildns::desktop::WarpDesktop::fetchNearestColo();
+        std::ostringstream oss;
+        oss << "{\"ok\":true,\"endpoint\":\"" << jsonEscape(creds.endpointHost) << ":" << creds.endpointPort
+            << "\",\"colo\":\"" << jsonEscape(colo) << "\",\"ipv4\":\"" << jsonEscape(creds.assignedIpv4) << "\"}";
+        return oss.str();
     }
 
     if (path == "/api/copy_config") {

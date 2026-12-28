@@ -1,5 +1,7 @@
 package dev.shelt33r.veildns.data
 
+import androidx.compose.runtime.Immutable
+
 enum class UpstreamProtocol(val id: String) {
     DOH("doh"),
     DOT("dot"),
@@ -10,6 +12,7 @@ enum class UpstreamProtocol(val id: String) {
     }
 }
 
+@Immutable
 data class DnsUpstream(
     val id: String,
     val name: String,
@@ -20,6 +23,7 @@ data class DnsUpstream(
     val isCustom: Boolean = false
 )
 
+@Immutable
 data class AdBlockListSource(
     val id: String,
     val name: String,
@@ -27,6 +31,7 @@ data class AdBlockListSource(
     val enabled: Boolean = false
 )
 
+@Immutable
 data class AiCategorySource(
     val id: String,
     val name: String,
@@ -34,8 +39,36 @@ data class AiCategorySource(
     val enabled: Boolean = false
 )
 
+enum class WarpRoutingMode(val id: String) {
+    SPLIT("split"),
+    GLOBAL("global"),
+    WARP_ONLY("warp_only");
+
+    companion object {
+        fun fromId(id: String): WarpRoutingMode =
+            entries.firstOrNull { it.id.equals(id, true) } ?: SPLIT
+    }
+}
+
+enum class WarpConnectionState {
+    OFF,
+    CONNECTING,
+    CONNECTED,
+    ERROR
+}
+
+@Immutable
+data class WarpStatus(
+    val state: WarpConnectionState = WarpConnectionState.OFF,
+    val colo: String = "",
+    val endpoint: String = "",
+    val assignedIpv4: String = "",
+    val error: String = ""
+)
+
+@Immutable
 data class VeilConfig(
-    val version: Int = 1,
+    val version: Int = 2,
     val language: String = "ru",
     val oledMode: Boolean = false,
     val adBlockEnabled: Boolean = true,
@@ -44,13 +77,15 @@ data class VeilConfig(
     val tlsFragmentEnabled: Boolean = true,
     val tlsFragmentSize: Int = 3,
     val loggingEnabled: Boolean = true,
-    val aiUpstreamId: String = "comss",
+    val warpEnabled: Boolean = false,
+    val warpRoutingMode: WarpRoutingMode = WarpRoutingMode.SPLIT,
+    val aiUpstreamId: String = "magicdns",
     val customAiUpstream: DnsUpstream = DnsUpstream(
         id = "custom_ai",
         name = "Custom AI DNS",
         protocol = UpstreamProtocol.DOH,
-        endpoint = "https://dns.comss.one/dns-query",
-        bootstrapIp = "",
+        endpoint = "https://dns.magicdns.ru/dns-query",
+        bootstrapIp = "217.144.190.216",
         port = 443,
         isCustom = true
     ),
@@ -80,6 +115,7 @@ data class VeilConfig(
         else VeilDefaults.DEFAULT_UPSTREAMS.firstOrNull { it.id == defaultUpstreamId } ?: VeilDefaults.DEFAULT_UPSTREAMS.first()
 }
 
+@Immutable
 data class DnsStats(
     val totalQueries: Long = 0,
     val adsBlocked: Long = 0,
@@ -107,6 +143,7 @@ enum class DnsLogAction(val code: Int) {
     }
 }
 
+@Immutable
 data class DnsLogEntry(
     val timestampSec: Long,
     val qtype: Int,
@@ -124,6 +161,7 @@ data class DnsLogEntry(
     }
 }
 
+@Immutable
 data class PortTestResult(
     val port: Int,
     val host: String,
@@ -131,6 +169,7 @@ data class PortTestResult(
     val latencyMs: Long
 )
 
+@Immutable
 data class DiagnosticResult(
     val ok: Boolean,
     val summary: String,

@@ -10,7 +10,7 @@ struct LogsSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 Text(s.tabLogs)
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(.white)
@@ -61,6 +61,46 @@ struct LogsSettingsView: View {
                         Text(diagResult)
                             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                             .foregroundColor(VeilTheme.activeGreen)
+                    }
+                }
+                .padding(14)
+                .veilCard(oled: oled)
+
+                // Cloudflare WARP Settings
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(s.warpModeTitle)
+                            .foregroundColor(.white)
+                            .font(.system(size: 14, weight: .semibold))
+                        Spacer()
+                        Text(s.warpMtuLabel)
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundColor(VeilTheme.aiBlue)
+                    }
+                    HStack(spacing: 8) {
+                        ForEach([("split", s.warpModeSplit), ("global", s.warpModeGlobal), ("warp_only", s.warpModeOnly)], id: \.0) { mode, label in
+                            Button {
+                                controller.updateConfig { $0.warpRoutingMode = mode }
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 6)
+                                    .background(controller.config.warpRoutingMode == mode ? VeilTheme.aiBlue : VeilTheme.elevatedSurface)
+                                    .cornerRadius(8)
+                            }
+                        }
+                    }
+                    actionButton(s.warpRegenerateKeys, color: VeilTheme.elevatedSurface) {
+                        Task {
+                            if let creds = try? await WarpClient.registerNewAccount() {
+                                WarpKeychainStore.shared.save(creds)
+                                controller.showBanner(s.warpKeysRegenerated)
+                            }
+                        }
                     }
                 }
                 .padding(14)

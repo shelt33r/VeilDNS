@@ -37,13 +37,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.shelt33r.veildns.data.VeilRepository
 import dev.shelt33r.veildns.ui.theme.LocalOledMode
 import dev.shelt33r.veildns.ui.theme.LocalStrings
@@ -66,11 +75,19 @@ fun RootScreen(
     val vpnActive by repository.vpnActive.collectAsState()
     val banner by repository.statusBanner.collectAsState()
     var selectedTab by remember { mutableStateOf(VeilTab.HOME) }
+    var visitedTabs by remember { mutableStateOf(setOf(VeilTab.HOME)) }
     var isScreenActive by remember { mutableStateOf(true) }
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab !in visitedTabs) {
+            visitedTabs = visitedTabs + selectedTab
+        }
+    }
 
     // Stop polling timers whenever screen turns off or app moves to background.
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    val context = LocalContext.current
+    DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             isScreenActive = when (event) {
                 Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> true
@@ -78,15 +95,34 @@ fun RootScreen(
                 else -> isScreenActive
             }
         }
+        val screenReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> isScreenActive = false
+                    Intent.ACTION_SCREEN_ON -> isScreenActive =
+                        lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        runCatching { context.registerReceiver(screenReceiver, filter) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { context.unregisterReceiver(screenReceiver) }
+        }
     }
 
     LaunchedEffect(isScreenActive, selectedTab) {
         if (!isScreenActive || selectedTab == VeilTab.DOMAINS) return@LaunchedEffect
         val includeLogs = (selectedTab == VeilTab.LOGS)
         while (isScreenActive) {
-            repository.refreshTelemetry(includeLogs = includeLogs)
+            withContext(Dispatchers.IO) {
+                repository.refreshTelemetry(includeLogs = includeLogs)
+            }
             delay(1500L)
         }
     }
@@ -107,13 +143,47 @@ fun RootScreen(
                 .statusBarsPadding()
         ) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when (selectedTab) {
-                    VeilTab.HOME -> HomeScreen(
-                        repository = repository,
-                        onToggleVpn = onToggleVpn
-                    )
-                    VeilTab.DOMAINS -> DomainsScreen(repository = repository)
-                    VeilTab.LOGS -> LogsSettingsScreen(repository = repository)
+                if (VeilTab.HOME in visitedTabs) {
+                    val active = selectedTab == VeilTab.HOME
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (active) 1f else 0f)
+                            .graphicsLayer {
+                                alpha = if (active) 1f else 0f
+                                translationX = if (active) 0f else 10_000f
+                            }
+                    ) {
+                        HomeScreen(repository = repository, onToggleVpn = onToggleVpn)
+                    }
+                }
+                if (VeilTab.DOMAINS in visitedTabs) {
+                    val active = selectedTab == VeilTab.DOMAINS
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (active) 1f else 0f)
+                            .graphicsLayer {
+                                alpha = if (active) 1f else 0f
+                                translationX = if (active) 0f else 10_000f
+                            }
+                    ) {
+                        DomainsScreen(repository = repository)
+                    }
+                }
+                if (VeilTab.LOGS in visitedTabs) {
+                    val active = selectedTab == VeilTab.LOGS
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (active) 1f else 0f)
+                            .graphicsLayer {
+                                alpha = if (active) 1f else 0f
+                                translationX = if (active) 0f else 10_000f
+                            }
+                    ) {
+                        LogsSettingsScreen(repository = repository)
+                    }
                 }
             }
         }

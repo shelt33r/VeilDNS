@@ -54,4 +54,20 @@ struct VeilStrings {
     var allow: String { isRu ? "В белый" : "Allow" }
     var aiRule: String { isRu ? "В AI" : "AI" }
     var block: String { isRu ? "В блок" : "Block" }
+    var subTabServers: String { isRu ? "Серверы" : "Servers" }
+    var subTabAiDomains: String { isRu ? "ИИ-домены" : "AI Domains" }
+    var subTabCategories: String { isRu ? "Категории" : "Categories" }
+    var searchDomainsHint: String { isRu ? "Поиск доменов..." : "Search domains..." }
+
+    var warpCardTitle: String { isRu ? "Cloudflare WARP (Обход нагрузки)" : "Cloudflare WARP (Congestion Bypass)" }
+    var warpStatusOff: String { isRu ? "Выключен (без keepalive)" : "Off (no keepalive)" }
+    var warpStatusConnecting: String { isRu ? "Подключение..." : "Connecting..." }
+    var warpStatusConnected: String { isRu ? "Активен" : "Connected" }
+    var warpModeTitle: String { isRu ? "Режим маршрутизации WARP" : "WARP Routing Mode" }
+    var warpModeSplit: String { isRu ? "Только иностранные / Split-домены" : "Foreign / Split domains only" }
+    var warpModeGlobal: String { isRu ? "Весь зарубежный трафик (Global)" : "All foreign traffic (Global)" }
+    var warpModeOnly: String { isRu ? "Только WARP (без Split-DNS)" : "WARP Only (no Split-DNS)" }
+    var warpMtuLabel: String { "MTU 1280" }
+    var warpRegenerateKeys: String { isRu ? "Перегенерировать ключи WARP" : "Regenerate WARP keys" }
+    var warpKeysRegenerated: String { isRu ? "Ключи WARP обновлены" : "WARP keys regenerated" }
 }

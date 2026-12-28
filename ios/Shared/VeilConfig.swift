@@ -77,7 +77,7 @@ struct VeilLogEntry: Codable, Identifiable, Equatable {
 }
 
 struct VeilConfig: Codable, Equatable {
-    var version: Int = 1
+    var version: Int = 2
     var language: String = "ru"
     var oledMode: Bool = false
     var adBlockEnabled: Bool = true
@@ -86,13 +86,15 @@ struct VeilConfig: Codable, Equatable {
     var tlsFragmentEnabled: Bool = true
     var tlsFragmentSize: Int = 3
     var loggingEnabled: Bool = true
-    var aiUpstreamId: String = "comss"
+    var warpEnabled: Bool = false
+    var warpRoutingMode: String = "split"
+    var aiUpstreamId: String = "magicdns"
     var customAiUpstream: DnsUpstream = DnsUpstream(
         id: "custom_ai",
         name: "Custom AI DNS",
         protocolType: .doh,
-        endpoint: "https://dns.comss.one/dns-query",
-        bootstrapIp: "",
+        endpoint: "https://dns.magicdns.ru/dns-query",
+        bootstrapIp: "217.144.190.216",
         port: 443,
         isCustom: true
     )
@@ -130,6 +132,21 @@ struct VeilConfig: Codable, Equatable {
         return "veildns://" + data.base64EncodedString()
     }
 
+    func migrated() -> VeilConfig {
+        var copy = self
+        if copy.aiUpstreamId == "comss" || copy.aiUpstreamId.isEmpty {
+            copy.aiUpstreamId = "magicdns"
+        }
+        if copy.customAiUpstream.endpoint == "https://dns.comss.one/dns-query" ||
+           copy.customAiUpstream.endpoint == "udp://100.100.100.100:53" {
+            copy.customAiUpstream.protocolType = .doh
+            copy.customAiUpstream.endpoint = "https://dns.magicdns.ru/dns-query"
+            copy.customAiUpstream.bootstrapIp = "217.144.190.216"
+            copy.customAiUpstream.port = 443
+        }
+        return copy
+    }
+
     static func decode(from raw: String) -> VeilConfig? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -144,7 +161,7 @@ struct VeilConfig: Codable, Equatable {
             jsonData = Data(base64Encoded: b64)
         }
         guard let data = jsonData else { return nil }
-        return try? JSONDecoder().decode(VeilConfig.self, from: data)
+        return (try? JSONDecoder().decode(VeilConfig.self, from: data))?.migrated()
     }
 }
 
@@ -200,7 +217,8 @@ enum VeilDefaults {
     ]
 
     static let aiUpstreams: [DnsUpstream] = [
-        DnsUpstream(id: "comss", name: "Comss.one DNS", protocolType: .doh, endpoint: "https://dns.comss.one/dns-query", bootstrapIp: "94.140.14.14", port: 443, isCustom: false),
+        DnsUpstream(id: "magicdns", name: "MagicDNS (DoH)", protocolType: .doh, endpoint: "https://dns.magicdns.ru/dns-query", bootstrapIp: "217.144.190.216", port: 443, isCustom: false),
+        DnsUpstream(id: "adguard_unfiltered", name: "AdGuard Unfiltered", protocolType: .doh, endpoint: "https://unfiltered.adguard-dns.com/dns-query", bootstrapIp: "94.140.14.140", port: 443, isCustom: false),
         DnsUpstream(id: "controld", name: "ControlD Uncensored", protocolType: .doh, endpoint: "https://freedns.controld.com/p0", bootstrapIp: "76.76.2.0", port: 443, isCustom: false),
         DnsUpstream(id: "magicinfo", name: "MagicInfo DNS", protocolType: .doh, endpoint: "https://api.magicinfo.art/dns-query", bootstrapIp: "217.144.190.216", port: 443, isCustom: false),
         DnsUpstream(id: "zombiez", name: "Zombiez DNS", protocolType: .doh, endpoint: "https://dns.zombiez.ru/dns-query", bootstrapIp: "186.243.168.31", port: 443, isCustom: false),
@@ -209,7 +227,6 @@ enum VeilDefaults {
         DnsUpstream(id: "wlrus", name: "WLRus DNS", protocolType: .doh, endpoint: "https://dns.wlrus.cfd/dns-query", bootstrapIp: "95.85.240.254", port: 443, isCustom: false),
         DnsUpstream(id: "zapret", name: "Zapret.moe DNS", protocolType: .doh, endpoint: "https://dns.zapret.moe/dns-query", bootstrapIp: "172.67.164.60", port: 443, isCustom: false),
         DnsUpstream(id: "shecan", name: "Shecan Free DNS", protocolType: .doh, endpoint: "https://free.shecan.ir/dns-query", bootstrapIp: "185.51.200.2", port: 443, isCustom: false),
-        DnsUpstream(id: "magicdns", name: "MagicDNS", protocolType: .doh, endpoint: "https://dns.magicdns.ru/dns-query", bootstrapIp: "217.144.190.216", port: 443, isCustom: false),
         DnsUpstream(id: "bezmezhau", name: "Bezmezhau DNS", protocolType: .doh, endpoint: "https://dns.bezmezhau.com/dns-query", bootstrapIp: "143.20.64.55", port: 443, isCustom: false),
         DnsUpstream(id: "semqka", name: "Semqka DNS", protocolType: .doh, endpoint: "https://dns.semqka.xyz/dns-query", bootstrapIp: "2.27.106.187", port: 443, isCustom: false),
         DnsUpstream(id: "dagami", name: "Dagami DNS", protocolType: .doh, endpoint: "https://dns.dagami.ru/dns-query", bootstrapIp: "91.218.247.249", port: 443, isCustom: false),
@@ -229,7 +246,35 @@ enum VeilDefaults {
         AiCategorySource(id: "windsurf", name: "Windsurf / Codeium", url: "\(v2flyRawBase)windsurf", enabled: false),
         AiCategorySource(id: "huggingface", name: "Hugging Face", url: "\(v2flyRawBase)huggingface", enabled: false),
         AiCategorySource(id: "poe", name: "Poe", url: "\(v2flyRawBase)poe", enabled: false),
-        AiCategorySource(id: "groq", name: "Groq", url: "\(v2flyRawBase)groq", enabled: false)
+        AiCategorySource(id: "groq", name: "Groq", url: "\(v2flyRawBase)groq", enabled: false),
+        AiCategorySource(id: "preset-dev", name: "Dev & GitHub / Maven", url: "builtin://dev", enabled: false),
+        AiCategorySource(id: "preset-google", name: "Google & YouTube", url: "builtin://google", enabled: false),
+        AiCategorySource(id: "preset-cdn", name: "Foreign CDN / Media", url: "builtin://cdn", enabled: false)
+    ]
+
+    static let warpMtu = 1280
+    static let warpDefaultEndpoint = "engage.cloudflareclient.com"
+    static let warpDefaultPort = 2408
+
+    static let builtinCategoryDomains: [String: [String]] = [
+        "preset-dev": [
+            "github.com", "githubusercontent.com", "githubassets.com", "ghcr.io",
+            "maven.org", "repo1.maven.org", "repo.maven.apache.org", "dl.google.com",
+            "gradle.org", "npmjs.org", "registry.npmjs.org", "pypi.org",
+            "files.pythonhosted.org", "docker.io", "docker.com", "crates.io",
+            "gitlab.com", "huggingface.co"
+        ],
+        "preset-google": [
+            "google.com", "googleapis.com", "gstatic.com", "googleusercontent.com",
+            "youtube.com", "youtu.be", "ytimg.com", "googlevideo.com",
+            "ggpht.com", "gvt1.com", "gvt2.com"
+        ],
+        "preset-cdn": [
+            "cloudflare.com", "cloudflare-dns.com", "cloudfront.net", "fastly.net",
+            "akamaihd.net", "akamaized.net", "steampowered.com", "steamcommunity.com",
+            "steamstatic.com", "steamcontent.com", "discord.com", "discordapp.com",
+            "twitch.tv", "ttvnw.net", "spotify.com", "scdn.co"
+        ]
     ]
 
     static let defaultUpstreams: [DnsUpstream] = [

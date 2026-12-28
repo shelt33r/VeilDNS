@@ -127,6 +127,62 @@ void veildns_clear_logs(VeilDnsHandle handle);
 size_t veildns_default_ai_domain_count(void);
 const char* veildns_default_ai_domain_at(size_t index);
 
+// Dynamic Split-Routing (Split-DNS -> WARP)
+size_t veildns_record_resolved_ips(VeilDnsHandle handle,
+                                   const char* domain,
+                                   const uint8_t* dns_resp,
+                                   size_t dns_resp_len,
+                                   uint64_t now_sec);
+int32_t veildns_should_route_ip_to_warp(VeilDnsHandle handle,
+                                        uint32_t ipv4_host_order,
+                                        uint64_t now_sec,
+                                        int32_t warp_mode);
+void veildns_clear_warp_routes(VeilDnsHandle handle);
+int32_t veildns_is_excluded_local_ipv4(uint32_t ipv4_host_order);
+
+// Paginated domain search (returns total match count, writes '\n'-joined page into out_buf)
+size_t veildns_search_rules(VeilDnsHandle handle,
+                            int32_t list_type,
+                            const char* query,
+                            size_t offset,
+                            size_t limit,
+                            char* out_buf,
+                            size_t out_cap);
+
+// Unified WireGuard / Cloudflare WARP C ABI (zero allocations on encrypt/decrypt hot path)
+typedef struct VeilWarpSession* VeilWarpHandle;
+
+void veildns_warp_generate_keypair(const uint8_t random_seed32[32],
+                                   uint8_t out_priv32[32],
+                                   uint8_t out_pub32[32]);
+VeilWarpHandle veildns_warp_create(const uint8_t static_priv32[32],
+                                   const uint8_t peer_pub32[32],
+                                   const uint8_t reserved3[3]);
+void veildns_warp_destroy(VeilWarpHandle handle);
+int32_t veildns_warp_build_handshake_init(VeilWarpHandle handle,
+                                          const uint8_t eph_priv32[32],
+                                          uint32_t sender_index,
+                                          uint64_t unix_sec,
+                                          uint32_t unix_nsec,
+                                          uint8_t out_packet148[148]);
+int32_t veildns_warp_process_handshake_resp(VeilWarpHandle handle,
+                                            const uint8_t* in_packet,
+                                            size_t in_len);
+size_t veildns_warp_encrypt_transport(VeilWarpHandle handle,
+                                      const uint8_t* in_ip,
+                                      size_t in_len,
+                                      uint8_t* out_packet,
+                                      size_t out_cap);
+int32_t veildns_warp_decrypt_transport(VeilWarpHandle handle,
+                                       const uint8_t* in_packet,
+                                       size_t in_len,
+                                       uint8_t* out_ip,
+                                       size_t out_cap);
+size_t veildns_warp_build_keepalive(VeilWarpHandle handle,
+                                    uint8_t* out_packet,
+                                    size_t out_cap);
+int32_t veildns_warp_is_established(VeilWarpHandle handle);
+
 #ifdef __cplusplus
 }
 #endif

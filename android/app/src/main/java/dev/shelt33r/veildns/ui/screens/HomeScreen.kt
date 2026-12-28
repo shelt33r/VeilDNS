@@ -31,11 +31,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import androidx.compose.ui.platform.LocalContext
 import dev.shelt33r.veildns.data.VeilDefaults
 import dev.shelt33r.veildns.data.VeilRepository
+import dev.shelt33r.veildns.data.WarpConnectionState
+import dev.shelt33r.veildns.data.WarpRoutingMode
 import dev.shelt33r.veildns.ui.theme.LocalStrings
 import dev.shelt33r.veildns.ui.theme.VeilColors
 import dev.shelt33r.veildns.ui.theme.veilCard
+import dev.shelt33r.veildns.vpn.VeilVpnService
 
 @Composable
 fun HomeScreen(
@@ -43,9 +48,11 @@ fun HomeScreen(
     onToggleVpn: () -> Unit
 ) {
     val s = LocalStrings.current
+    val context = LocalContext.current
     val config by repository.config.collectAsState()
     val vpnActive by repository.vpnActive.collectAsState()
     val stats by repository.stats.collectAsState()
+    val warpStatus by repository.warpStatus.collectAsState()
 
     val ramMb = stats.memoryBytes.toDouble() / (1024.0 * 1024.0)
 
@@ -123,6 +130,85 @@ fun HomeScreen(
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
+                    )
+                }
+            }
+        }
+
+        // Cloudflare WARP (optional WireGuard congestion bypass)
+        item(key = "warp_card") {
+            val statusColor = when (warpStatus.state) {
+                WarpConnectionState.CONNECTED -> VeilColors.ActiveGreen
+                WarpConnectionState.CONNECTING -> VeilColors.WarningAmber
+                WarpConnectionState.ERROR -> VeilColors.Accent
+                WarpConnectionState.OFF -> VeilColors.SecondaryText
+            }
+            val statusLabel = when (warpStatus.state) {
+                WarpConnectionState.CONNECTED -> {
+                    val modeTag = when (config.warpRoutingMode) {
+                        WarpRoutingMode.GLOBAL -> "Global"
+                        WarpRoutingMode.WARP_ONLY -> "WARP Only"
+                        WarpRoutingMode.SPLIT -> "Split"
+                    }
+                    "${s.warpStatusConnected} • $modeTag"
+                }
+                WarpConnectionState.CONNECTING -> s.warpStatusConnecting
+                WarpConnectionState.ERROR -> "${s.warpStatusError}: ${warpStatus.error.ifBlank { "WARP" }}"
+                WarpConnectionState.OFF -> s.warpStatusOff
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .veilCard(16.dp)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = s.warpCardTitle,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = statusLabel,
+                            style = VeilColors.TechMonoStyle.copy(color = statusColor)
+                        )
+                    }
+                    if (warpStatus.state == WarpConnectionState.CONNECTED && warpStatus.colo.isNotBlank()) {
+                        Text(
+                            text = warpStatus.colo,
+                            style = VeilColors.TechMonoStyle.copy(
+                                color = VeilColors.ActiveGreen,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(VeilColors.ActiveGreen.copy(alpha = 0.14f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Switch(
+                        checked = config.warpEnabled,
+                        onCheckedChange = { enabled ->
+                            repository.updateConfig { it.copy(warpEnabled = enabled) }
+                            if (vpnActive) {
+                                val reconf = Intent(context, VeilVpnService::class.java).apply {
+                                    action = VeilVpnService.ACTION_RECONFIGURE
+                                }
+                                runCatching { context.startService(reconf) }
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = VeilColors.AiBlue
+                        )
                     )
                 }
             }

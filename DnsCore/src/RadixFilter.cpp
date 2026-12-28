@@ -275,6 +275,42 @@ bool RadixFilter::matches(std::string_view domain) const {
     return false;
 }
 
+size_t RadixFilter::searchRules(std::string_view query,
+                                size_t offset,
+                                size_t limit,
+                                std::string& outLines) const {
+    outLines.clear();
+    if (!finalized_ || entries_.empty()) {
+        return 0;
+    }
+
+    char qNorm[256];
+    size_t qLen = 0;
+    std::string_view trimmed = trimWhitespace(query);
+    for (size_t i = 0; i < trimmed.size() && qLen + 1 < sizeof(qNorm); ++i) {
+        char c = trimmed[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+        qNorm[qLen++] = c;
+    }
+    const std::string_view qView(qNorm, qLen);
+
+    size_t totalMatches = 0;
+    size_t emitted = 0;
+    for (size_t i = 0; i < entries_.size(); ++i) {
+        const std::string_view dom = spanView(entries_[i]);
+        if (!qView.empty() && dom.find(qView) == std::string_view::npos) {
+            continue;
+        }
+        if (totalMatches >= offset && emitted < limit) {
+            if (!outLines.empty()) outLines.push_back('\n');
+            outLines.append(dom.data(), dom.size());
+            ++emitted;
+        }
+        ++totalMatches;
+    }
+    return totalMatches;
+}
+
 size_t RadixFilter::memoryUsageBytes() const {
     return arena_.capacity() + entries_.capacity() * sizeof(DomainSpan);
 }

@@ -13,7 +13,8 @@ Cross-platform local DNS router, ad blocker, and smart split-DNS (DoH / DoT) wit
 - **Zero-allocation routing**: IPv4/IPv6 + UDP/53 parser, Whitelist → AdBlock (`0.0.0.0` / empty `AAAA`) → AI Split-DNS + Anti-Leak (`AAAA`/`SVCB`/`HTTPS` → empty `NOERROR`) → Default Upstream + TTL LRU cache.
 - **Anti-DPI protection**: Bootstrap IP direct connect (bypasses ISP DNS), 3-byte `TLS ClientHello` fragmentation, `:443` / `:8443` / `:853` port support & probing.
 - **Built-in AI domains & auto-update**: default AI services list (wildcard `*.` enabled automatically) + optional categories from `v2fly/domain-list-community` (`openai`, `anthropic`, `google-deepmind`, `perplexity`, `xai`, `cursor`, `github-copilot`, `windsurf`, `huggingface`, `poe`, `groq`).
-- **Built-in DNS upstreams**: Comss.one DNS, ControlD Uncensored, verified community DoH resolvers (including Lunemi DoH), Cloudflare, Google, Quad9, System DNS + Custom DoH/DoT.
+- **Built-in DNS upstreams**: MagicDNS DoH (`https://dns.magicdns.ru/dns-query`, default), AdGuard Unfiltered, ControlD Uncensored, verified community DoH resolvers (including Lunemi DoH), Cloudflare, Google, Quad9, System DNS + Custom DoH/DoT.
+- **Optional Cloudflare WARP (WireGuard)**: disabled by default (zero overhead, no keepalives), compact native C++17 `X25519` / `ChaCha20-Poly1305` / `Noise_IKpsk2` module, dynamic Split-Routing (foreign/split domains or Global excluding `.by`/`.ru` and local subnets), `MTU = 1280`, Cloudflare PoP node indicator (`WAW` / `FRA`, etc.).
 - **On-demand latency check**: *Ping Servers* button performs a single round-trip measurement on user tap with no background polling.
 - **AdBlock filter lists**: AdGuard DNS Filter, OISD Small, StevenBlack Hosts + custom rules.
 - **Battery-friendly logging**: fixed 200-entry RAM ring buffer, polled only while the Logs tab is active, plus a toggle to disable DNS logging completely.
@@ -87,7 +88,7 @@ See [SPEC.md](SPEC.md) for the complete technical specification and [SECURITY.md
   - [StevenBlack/hosts](https://github.com/StevenBlack/hosts) (MIT)
 - **Platform & Build Tools:** Android Jetpack / Jetpack Compose & Kotlin (Apache 2.0), XcodeGen (MIT), Windows Schannel / WinHTTP / Winsock2.
 - **Design & UX Inspiration:** SecureDNS.
-- **Public & Community DNS Resolvers:** Cloudflare, Google, Quad9, ControlD, Comss.one, Lunemi, and other DoH providers are listed strictly for user convenience. VeilDNS is an independent open-source client and is **not affiliated with or endorsed by** any third-party DNS provider.
+- **Public & Community DNS Resolvers:** Cloudflare, Google, Quad9, MagicDNS, ControlD, AdGuard Unfiltered, Lunemi, and other DoH providers are listed strictly for user convenience. VeilDNS is an independent open-source client and is **not affiliated with or endorsed by** any third-party DNS provider.
 
 ## Disclaimer
 

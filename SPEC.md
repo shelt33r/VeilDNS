@@ -54,10 +54,19 @@ flowchart LR
 - **Media GenAI:** `midjourney.com`, `leonardo.ai`, `ideogram.ai`, `runwayml.com`, `klingai.com`, `luma.ai`, `suno.com`, `udio.com`
 
 ### 3.2 Built-in DNS Upstreams & AI Categories
-- **AI Categories (`v2fly/domain-list-community`):** `openai`, `anthropic`, `google-deepmind`, `perplexity`, `xai`, `cursor`, `github-copilot`, `windsurf`, `huggingface`, `poe`, `groq` (auto-updatable from UI; parsed natively by `RadixFilter` including `full:`, `domain:`, `@attr`).
-- **AI / SmartDNS (verified DoH + Bootstrap IP):** Comss.one DNS (`dns.comss.one`), ControlD Uncensored (`freedns.controld.com/p0`), MagicInfo (`api.magicinfo.art`), Zombiez (`dns.zombiez.ru`), GeoHide EU (`eu.geohide.ru`), GeoDema (`dns.geodema.love`), WLRus (`dns.wlrus.cfd`), Zapret.moe (`dns.zapret.moe`), Shecan (`free.shecan.ir`), MagicDNS (`dns.magicdns.ru`), Bezmezhau (`dns.bezmezhau.com`), Semqka (`dns.semqka.xyz`), Dagami (`dns.dagami.ru`), Lunemi (`lunemi.ru`), plus Custom DoH/DoT.
+- **AI / Foreign Categories:** `v2fly/domain-list-community` (`openai`, `anthropic`, `google-deepmind`, `perplexity`, `xai`, `cursor`, `github-copilot`, `windsurf`, `huggingface`, `poe`, `groq`) plus built-in offline presets (*Dev & GitHub / Maven*, *Google & YouTube*, *Foreign CDN / Media*).
+- **AI / SmartDNS (default MagicDNS DoH + verified DoH):** MagicDNS (`https://dns.magicdns.ru/dns-query`, Bootstrap IP `217.144.190.216`, default DoH/443), AdGuard Unfiltered (`unfiltered.adguard-dns.com`), ControlD Uncensored (`freedns.controld.com/p0`), MagicInfo (`api.magicinfo.art`), Zombiez (`dns.zombiez.ru`), GeoHide EU (`eu.geohide.ru`), GeoDema (`dns.geodema.love`), WLRus (`dns.wlrus.cfd`), Zapret.moe (`dns.zapret.moe`), Shecan (`free.shecan.ir`), Bezmezhau (`dns.bezmezhau.com`), Semqka (`dns.semqka.xyz`), Dagami (`dns.dagami.ru`), Lunemi (`lunemi.ru`), plus Custom DoH/DoT.
 - **Default DNS:** Cloudflare (`1.1.1.1`), Google (`8.8.8.8`), Quad9 (`9.9.9.9`), System DNS, Custom DoH/DoT.
 - **AdBlock Lists:** AdGuard DNS Filter, OISD Small, StevenBlack Hosts + custom rules.
+
+### 3.3 Optional Cloudflare WARP (WireGuard)
+- **Zero-Overhead default:** disabled by default (`warpEnabled: false`); no WireGuard session, UDP socket, or keepalive packets are created.
+- **Native module (`android/app/src/main/cpp/warp/`):** zero-dependency C++17 `X25519`, `BLAKE2s`, `ChaCha20-Poly1305`, and `Noise_IKpsk2` handshake with Cloudflare WARP 3-byte `client_id` reserved header.
+- **Account registration & storage:** `POST https://api.cloudflareclient.com/v0a2158/reg`; keys, `client_id`, `reserved`, and endpoint are encrypted via Android Keystore AES-256-GCM.
+- **Dynamic Split-Routing (`IpRouteTable`):**
+  - `split` (default when WARP is enabled): routes only IPs resolved from AI/foreign domain categories (excluding `.by`, `.ru`, `.рф`, `.бел` and local/CGNAT subnets `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`).
+  - `global`: routes all foreign IPv4 traffic excluding local subnets and domestic `.by`/`.ru` domains.
+- **MTU:** `1280` when WARP is enabled (`1500` in DNS-only mode).
 
 ---
 
@@ -83,7 +92,7 @@ Both platforms export and import identical JSON configs (or `veildns://<base64>`
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "language": "ru",
   "oledMode": false,
   "adBlockEnabled": true,
@@ -91,7 +100,9 @@ Both platforms export and import identical JSON configs (or `veildns://<base64>`
   "antiLeakEnabled": true,
   "tlsFragmentEnabled": true,
   "tlsFragmentSize": 3,
-  "aiUpstreamId": "comss",
+  "warpEnabled": false,
+  "warpRoutingMode": "split",
+  "aiUpstreamId": "magicdns",
   "defaultUpstreamId": "cloudflare",
   "aiDomains": ["gemini.google.com", "chatgpt.com"],
   "whitelistDomains": [],

@@ -3,6 +3,9 @@ package dev.shelt33r.veildns.data
 object VeilDefaults {
     const val TUNNEL_LOCAL_IP = "10.111.111.2"
     const val TUNNEL_DNS_IP = "10.111.111.1"
+    const val WARP_MTU = 1280
+    const val WARP_DEFAULT_ENDPOINT = "engage.cloudflareclient.com"
+    const val WARP_DEFAULT_PORT = 2408
 
     val DEFAULT_AI_DOMAINS: List<String> = listOf(
         // Google AI / Gemini
@@ -52,11 +55,19 @@ object VeilDefaults {
 
     val AI_UPSTREAMS: List<DnsUpstream> = listOf(
         DnsUpstream(
-            id = "comss",
-            name = "Comss.one DNS",
+            id = "magicdns",
+            name = "MagicDNS (DoH)",
             protocol = UpstreamProtocol.DOH,
-            endpoint = "https://dns.comss.one/dns-query",
-            bootstrapIp = "94.140.14.14",
+            endpoint = "https://dns.magicdns.ru/dns-query",
+            bootstrapIp = "217.144.190.216",
+            port = 443
+        ),
+        DnsUpstream(
+            id = "adguard_unfiltered",
+            name = "AdGuard Unfiltered",
+            protocol = UpstreamProtocol.DOH,
+            endpoint = "https://unfiltered.adguard-dns.com/dns-query",
+            bootstrapIp = "94.140.14.140",
             port = 443
         ),
         DnsUpstream(
@@ -124,14 +135,6 @@ object VeilDefaults {
             port = 443
         ),
         DnsUpstream(
-            id = "magicdns",
-            name = "MagicDNS",
-            protocol = UpstreamProtocol.DOH,
-            endpoint = "https://dns.magicdns.ru/dns-query",
-            bootstrapIp = "217.144.190.216",
-            port = 443
-        ),
-        DnsUpstream(
             id = "bezmezhau",
             name = "Bezmezhau DNS",
             protocol = UpstreamProtocol.DOH,
@@ -179,7 +182,66 @@ object VeilDefaults {
         AiCategorySource("windsurf", "Windsurf / Codeium", "${V2FLY_RAW_BASE}windsurf", enabled = false),
         AiCategorySource("huggingface", "Hugging Face", "${V2FLY_RAW_BASE}huggingface", enabled = false),
         AiCategorySource("poe", "Poe", "${V2FLY_RAW_BASE}poe", enabled = false),
-        AiCategorySource("groq", "Groq", "${V2FLY_RAW_BASE}groq", enabled = false)
+        AiCategorySource("groq", "Groq", "${V2FLY_RAW_BASE}groq", enabled = false),
+        AiCategorySource("preset-dev", "Dev & GitHub / Maven", "builtin://dev", enabled = false),
+        AiCategorySource("preset-google", "Google & YouTube", "builtin://google", enabled = false),
+        AiCategorySource("preset-cdn", "Foreign CDN / Media", "builtin://cdn", enabled = false)
+    )
+
+    val BUILTIN_CATEGORY_DOMAINS: Map<String, List<String>> = mapOf(
+        "preset-dev" to listOf(
+            "github.com",
+            "githubusercontent.com",
+            "githubassets.com",
+            "ghcr.io",
+            "maven.org",
+            "repo1.maven.org",
+            "repo.maven.apache.org",
+            "dl.google.com",
+            "gradle.org",
+            "npmjs.org",
+            "registry.npmjs.org",
+            "pypi.org",
+            "files.pythonhosted.org",
+            "docker.io",
+            "docker.com",
+            "crates.io",
+            "static.crates.io",
+            "gitlab.com",
+            "huggingface.co"
+        ),
+        "preset-google" to listOf(
+            "google.com",
+            "googleapis.com",
+            "gstatic.com",
+            "googleusercontent.com",
+            "youtube.com",
+            "youtu.be",
+            "ytimg.com",
+            "googlevideo.com",
+            "ggpht.com",
+            "gvt1.com",
+            "gvt2.com"
+        ),
+        "preset-cdn" to listOf(
+            "cloudflare.com",
+            "cloudflare-dns.com",
+            "cloudfront.net",
+            "fastly.net",
+            "akamaihd.net",
+            "akamaized.net",
+            "steampowered.com",
+            "steamcommunity.com",
+            "steamstatic.com",
+            "steamcontent.com",
+            "discord.com",
+            "discordapp.com",
+            "discordapp.net",
+            "twitch.tv",
+            "ttvnw.net",
+            "spotify.com",
+            "scdn.co"
+        )
     )
 
     val DEFAULT_UPSTREAMS: List<DnsUpstream> = listOf(

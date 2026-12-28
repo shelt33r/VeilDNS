@@ -60,6 +60,28 @@ struct HomeView: View {
                 .padding(18)
                 .veilCard(oled: oled, cornerRadius: 20)
 
+                // Cloudflare WARP (optional WireGuard congestion bypass)
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(isOn: Binding(
+                        get: { controller.config.warpEnabled },
+                        set: { v in controller.updateConfig { $0.warpEnabled = v } }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(s.warpCardTitle)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text(controller.config.warpEnabled
+                                 ? "\(s.warpStatusConnected) • \(controller.config.warpRoutingMode == "global" ? "Global" : (controller.config.warpRoutingMode == "warp_only" ? "WARP Only" : "Split")) • \(s.warpMtuLabel)"
+                                 : s.warpStatusOff)
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                .foregroundColor(controller.config.warpEnabled ? VeilTheme.activeGreen : VeilTheme.secondaryText)
+                        }
+                    }
+                    .tint(VeilTheme.aiBlue)
+                }
+                .padding(14)
+                .veilCard(oled: oled)
+
                 // Stats grid (2x2, compact for 375 pt width)
                 HStack(spacing: 10) {
                     statBox(s.statAds, value: controller.stats.adsBlocked, color: VeilTheme.accent)

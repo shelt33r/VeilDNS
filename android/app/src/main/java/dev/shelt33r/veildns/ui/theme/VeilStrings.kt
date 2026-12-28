@@ -53,7 +53,24 @@ data class VeilStrings(
     val addWhitelist: String,
     val addAi: String,
     val addAdblock: String,
-    val ramUsageLabel: String
+    val ramUsageLabel: String,
+    val domainsTabServers: String,
+    val domainsTabAiDomains: String,
+    val domainsTabCategories: String,
+    val searchDomainsHint: String,
+    val warpCardTitle: String,
+    val warpStatusOff: String,
+    val warpStatusConnecting: String,
+    val warpStatusConnected: String,
+    val warpStatusError: String,
+    val warpModeTitle: String,
+    val warpModeSplit: String,
+    val warpModeGlobal: String,
+    val warpModeOnly: String,
+    val warpMtuLabel: String,
+    val warpRegenerateKeys: String,
+    val warpKeysRegenerated: String,
+    val warpColoPrefix: String
 )
 
 val RuStrings = VeilStrings(
@@ -107,7 +124,24 @@ val RuStrings = VeilStrings(
     addWhitelist = "В белый",
     addAi = "В AI",
     addAdblock = "В блок",
-    ramUsageLabel = "RAM ядра"
+    ramUsageLabel = "RAM ядра",
+    domainsTabServers = "Серверы",
+    domainsTabAiDomains = "ИИ-домены",
+    domainsTabCategories = "Категории",
+    searchDomainsHint = "Поиск доменов...",
+    warpCardTitle = "Cloudflare WARP (Обход нагрузки)",
+    warpStatusOff = "Выключен (0 мс / без keepalive)",
+    warpStatusConnecting = "Подключение к WARP...",
+    warpStatusConnected = "Активен",
+    warpStatusError = "Ошибка",
+    warpModeTitle = "Режим маршрутизации WARP",
+    warpModeSplit = "Только иностранные / Split-домены",
+    warpModeGlobal = "Весь зарубежный трафик (Global)",
+    warpModeOnly = "Только WARP (без Split-DNS)",
+    warpMtuLabel = "MTU 1280",
+    warpRegenerateKeys = "Перегенерировать ключи WARP",
+    warpKeysRegenerated = "Ключи WARP обновлены",
+    warpColoPrefix = "Узел"
 )
 
 val EnStrings = VeilStrings(
@@ -161,7 +195,24 @@ val EnStrings = VeilStrings(
     addWhitelist = "Allow",
     addAi = "AI",
     addAdblock = "Block",
-    ramUsageLabel = "Core RAM"
+    ramUsageLabel = "Core RAM",
+    domainsTabServers = "Servers",
+    domainsTabAiDomains = "AI Domains",
+    domainsTabCategories = "Categories",
+    searchDomainsHint = "Search domains...",
+    warpCardTitle = "Cloudflare WARP (Congestion Bypass)",
+    warpStatusOff = "Off (zero overhead / no keepalive)",
+    warpStatusConnecting = "Connecting to WARP...",
+    warpStatusConnected = "Connected",
+    warpStatusError = "Error",
+    warpModeTitle = "WARP Routing Mode",
+    warpModeSplit = "Foreign / Split domains only",
+    warpModeGlobal = "All foreign traffic (Global)",
+    warpModeOnly = "WARP Only (no Split-DNS)",
+    warpMtuLabel = "MTU 1280",
+    warpRegenerateKeys = "Regenerate WARP keys",
+    warpKeysRegenerated = "WARP keys regenerated",
+    warpColoPrefix = "Node"
 )
 
 fun veilStringsFor(lang: String): VeilStrings = if (lang == "en") EnStrings else RuStrings

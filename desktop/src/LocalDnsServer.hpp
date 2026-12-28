@@ -4,6 +4,7 @@
 #include "DnsCore/SplitRouter.hpp"
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -46,10 +47,13 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> ipv6Listening_{false};
-    std::atomic<uintptr_t> sock4_{0};
-    std::atomic<uintptr_t> sock6_{0};
+    std::atomic<uintptr_t> sock4_{static_cast<uintptr_t>(~static_cast<uintptr_t>(0))};
+    std::atomic<uintptr_t> sock6_{static_cast<uintptr_t>(~static_cast<uintptr_t>(0))};
     std::thread thread4_;
     std::thread thread6_;
+    std::atomic<int> activeWorkers_{0};
+    std::mutex workerMtx_;
+    std::condition_variable workerCv_;
 
     mutable std::mutex eventMutex_;
     std::vector<std::string> events_;

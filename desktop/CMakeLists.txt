@@ -13,6 +13,9 @@ set(DNSCORE_SOURCES
     "${DNSCORE_DIR}/src/LruCache.cpp"
     "${DNSCORE_DIR}/src/TlsFragmenter.cpp"
     "${DNSCORE_DIR}/src/SplitRouter.cpp"
+    "${DNSCORE_DIR}/src/IpRouteTable.cpp"
+    "${DNSCORE_DIR}/src/WarpCrypto.cpp"
+    "${DNSCORE_DIR}/src/WarpSession.cpp"
     "${DNSCORE_DIR}/src/DnsCore_CAPI.cpp"
 )
 
@@ -21,6 +24,7 @@ set(DESKTOP_SOURCES
     src/DnsTransport.cpp
     src/LocalDnsServer.cpp
     src/WindowsSystem.cpp
+    src/WarpDesktop.cpp
     src/WebUiServer.cpp
     src/main.cpp
     res/veildns.rc
@@ -51,6 +55,7 @@ endif()
 target_link_libraries(VeilDNS PRIVATE
     ws2_32
     winhttp
+    bcrypt
     secur32
     crypt32
     iphlpapi

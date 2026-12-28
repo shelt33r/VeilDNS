@@ -112,6 +112,8 @@ Java_dev_shelt33r_veildns_vpn_NativeDnsCore_nativeProcessIpPacket(
         jbyteArray inPacket, jint inLen, jlong nowSec,
         jbyteArray outPacket, jintArray outMeta) {
     if (!inPacket || !outPacket || inLen <= 0) return VEILDNS_ACTION_DROP;
+    const jsize inCap = env->GetArrayLength(inPacket);
+    if (inLen > inCap) return VEILDNS_ACTION_DROP;
 
     jbyte* inPtr = env->GetByteArrayElements(inPacket, nullptr);
     jbyte* outPtr = env->GetByteArrayElements(outPacket, nullptr);
@@ -154,6 +156,7 @@ Java_dev_shelt33r_veildns_vpn_NativeDnsCore_nativeCachePut(
         jstring domain, jint qtype, jint qclass,
         jbyteArray dnsResp, jint dnsRespLen, jint ttlSec, jlong nowSec) {
     if (!domain || !dnsResp || dnsRespLen <= 0) return JNI_FALSE;
+    if (dnsRespLen > env->GetArrayLength(dnsResp)) return JNI_FALSE;
     const char* domChars = env->GetStringUTFChars(domain, nullptr);
     jbyte* respPtr = env->GetByteArrayElements(dnsResp, nullptr);
     int32_t ok = 0;
@@ -236,6 +239,74 @@ Java_dev_shelt33r_veildns_vpn_NativeDnsCore_nativeGetRecentLogsJson(
 JNIEXPORT void JNICALL
 Java_dev_shelt33r_veildns_vpn_NativeDnsCore_nativeClearLogs(JNIEnv*, jobject, jlong handle) {
     veildns_clear_logs(fromPtr(handle));
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_shelt33r_veildns_vpn_NativeDnsCore_nativeRecordResolvedIps(
+        JNIEnv* env, jobject, jlong handle,
+        jstring domain, jbyteArray dnsResp, jint dnsRespLen, jlong nowSec) {
+    if (!domain || !dnsResp || dnsRespLen <= 0 || dnsRespLen > env->GetArrayLength(dnsResp)) return 0;
+    const char* domChars = env->GetStringUTFChars(domain, nullptr);
+    jbyte* respPtr = env->GetByteArrayElements(dnsResp, nullptr);
+    size_t added = 0;
+    if (domChars && respPtr) {
+        added = veildns_record_resolved_ips(
+            fromPtr(handle), domChars,
+            reinterpret_cast<const uint8_t*>(respPtr),
+            static_cast<size_t>(dnsRespLen),
+            static_cast<uint64_t>(nowSec));
+    }
+    if (domChars) env->ReleaseStringUTFChars(domain, domChars);
+    if (respPtr) env->ReleaseByteArrayElements(dnsResp, respPtr, JNI_ABORT);
+    return static_cast<jint>(added);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_shelt33r_veildns_vpn_NativeDnsCore_nativeShouldRouteIpToWarp(
+        JNIEnv*, jobject, jlong handle,
+        jint ipv4HostOrder, jlong nowSec, jint warpMode) {
+    const int32_t res = veildns_should_route_ip_to_warp(
+        fromPtr(handle),
+        static_cast<uint32_t>(ipv4HostOrder),
+        static_cast<uint64_t>(nowSec),
+        static_cast<int32_t>(warpMode));
+    return res != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_shelt33r_veildns_vpn_NativeDnsCore_nativeClearWarpRoutes(JNIEnv*, jobject, jlong handle) {
+    veildns_clear_warp_routes(fromPtr(handle));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_shelt33r_veildns_vpn_NativeDnsCore_nativeIsExcludedLocalIpv4(
+        JNIEnv*, jobject, jint ipv4HostOrder) {
+    return veildns_is_excluded_local_ipv4(static_cast<uint32_t>(ipv4HostOrder)) != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_dev_shelt33r_veildns_vpn_NativeDnsCore_nativeSearchRules(
+        JNIEnv* env, jobject, jlong handle,
+        jint listType, jstring query, jint offset, jint limit) {
+    const char* q = query ? env->GetStringUTFChars(query, nullptr) : nullptr;
+    constexpr size_t kOutCap = 65536;
+    std::string buf(kOutCap, '\0');
+    const size_t total = veildns_search_rules(
+        fromPtr(handle),
+        static_cast<int32_t>(listType),
+        q ? q : "",
+        offset > 0 ? static_cast<size_t>(offset) : 0,
+        limit > 0 ? static_cast<size_t>(limit) : 100,
+        buf.data(),
+        buf.size());
+    if (q) env->ReleaseStringUTFChars(query, q);
+
+    std::string result;
+    result.reserve(16 + std::strlen(buf.c_str()));
+    result.append(std::to_string(total));
+    result.push_back('\t');
+    result.append(buf.c_str());
+    return env->NewStringUTF(result.c_str());
 }
 
 } // extern "C"

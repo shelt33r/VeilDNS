@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DnsCore/IpRouteTable.hpp"
 #include "DnsCore/LruCache.hpp"
 #include "DnsCore/PacketParser.hpp"
 #include "DnsCore/RadixFilter.hpp"
@@ -104,6 +105,21 @@ public:
 
     void clearCache();
 
+    // Dynamic Split-Routing (Split-DNS -> WARP)
+    // Records resolved IPv4 A answers from a DNS response into either WARP or direct-exclusion table.
+    size_t recordResolvedIps(std::string_view domain,
+                             const uint8_t* dnsResp,
+                             size_t dnsRespLen,
+                             uint64_t nowSec);
+    // warpMode: 0 = Split/Foreign domains only, 1 = Global WARP (all except local & .by/.ru)
+    bool shouldRouteIpToWarp(uint32_t ipv4HostOrder, uint64_t nowSec, int32_t warpMode) const;
+    void clearWarpRoutes();
+    size_t searchRules(int32_t listType,
+                       std::string_view query,
+                       size_t offset,
+                       size_t limit,
+                       std::string& outLines) const;
+
     RouterStats getStats() const;
     size_t getRecentLogs(LogEntry* outEntries, size_t maxEntries) const;
     void clearLogs();
@@ -127,6 +143,8 @@ private:
     RadixFilter whitelist_;
     RadixFilter adblock_;
     RadixFilter aiDomains_;
+    IpRouteTable warpRoutes_;
+    IpRouteTable directExclusions_;
     LruCache cache_;
 
     uint64_t totalQueries_ = 0;

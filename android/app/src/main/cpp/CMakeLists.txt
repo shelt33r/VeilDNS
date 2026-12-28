@@ -17,12 +17,16 @@ set(DNSCORE_SOURCES
     "${DNSCORE_DIR}/src/LruCache.cpp"
     "${DNSCORE_DIR}/src/TlsFragmenter.cpp"
     "${DNSCORE_DIR}/src/SplitRouter.cpp"
+    "${DNSCORE_DIR}/src/IpRouteTable.cpp"
+    "${DNSCORE_DIR}/src/WarpCrypto.cpp"
+    "${DNSCORE_DIR}/src/WarpSession.cpp"
     "${DNSCORE_DIR}/src/DnsCore_CAPI.cpp"
 )
 
 add_library(veildns_native SHARED
     ${DNSCORE_SOURCES}
     DnsCore_JNI.cpp
+    warp/Warp_JNI.cpp
 )
 
 target_include_directories(veildns_native PRIVATE

@@ -286,7 +286,8 @@ bool jsonExtractInt(const std::string& json, const std::string& key, int& out) {
 
 const std::vector<DnsUpstream>& DesktopConfig::aiUpstreams() {
     static const std::vector<DnsUpstream> kList = {
-        {"comss", "Comss.one DNS", "doh", "https://dns.comss.one/dns-query", "94.140.14.14", 443, false},
+        {"magicdns", "MagicDNS (DoH)", "doh", "https://dns.magicdns.ru/dns-query", "217.144.190.216", 443, false},
+        {"adguard_unfiltered", "AdGuard Unfiltered", "doh", "https://unfiltered.adguard-dns.com/dns-query", "94.140.14.140", 443, false},
         {"controld", "ControlD Uncensored", "doh", "https://freedns.controld.com/p0", "76.76.2.0", 443, false},
         {"magicinfo", "MagicInfo DNS", "doh", "https://api.magicinfo.art/dns-query", "217.144.190.216", 443, false},
         {"zombiez", "Zombiez DNS", "doh", "https://dns.zombiez.ru/dns-query", "186.243.168.31", 443, false},
@@ -295,7 +296,6 @@ const std::vector<DnsUpstream>& DesktopConfig::aiUpstreams() {
         {"wlrus", "WLRus DNS", "doh", "https://dns.wlrus.cfd/dns-query", "95.85.240.254", 443, false},
         {"zapret", "Zapret.moe DNS", "doh", "https://dns.zapret.moe/dns-query", "172.67.164.60", 443, false},
         {"shecan", "Shecan Free DNS", "doh", "https://free.shecan.ir/dns-query", "185.51.200.2", 443, false},
-        {"magicdns", "MagicDNS", "doh", "https://dns.magicdns.ru/dns-query", "217.144.190.216", 443, false},
         {"bezmezhau", "Bezmezhau DNS", "doh", "https://dns.bezmezhau.com/dns-query", "143.20.64.55", 443, false},
         {"semqka", "Semqka DNS", "doh", "https://dns.semqka.xyz/dns-query", "2.27.106.187", 443, false},
         {"dagami", "Dagami DNS", "doh", "https://dns.dagami.ru/dns-query", "91.218.247.249", 443, false},
@@ -350,7 +350,10 @@ DesktopConfig DesktopConfig::makeDefault() {
         {"windsurf", "Windsurf / Codeium", std::string(kV2FlyBase) + "windsurf", false},
         {"huggingface", "Hugging Face", std::string(kV2FlyBase) + "huggingface", false},
         {"poe", "Poe", std::string(kV2FlyBase) + "poe", false},
-        {"groq", "Groq", std::string(kV2FlyBase) + "groq", false}
+        {"groq", "Groq", std::string(kV2FlyBase) + "groq", false},
+        {"preset-dev", "Dev & GitHub / Maven", "builtin://dev", false},
+        {"preset-google", "Google & YouTube", "builtin://google", false},
+        {"preset-cdn", "Foreign CDN / Media", "builtin://cdn", false}
     };
     c.adBlockLists = {
         {"adguard", "AdGuard DNS Filter", "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", true},
@@ -395,6 +398,9 @@ std::string configToJson(const DesktopConfig& cfg) {
         << "  \"blockQuicFirewall\": " << (cfg.blockQuicFirewall ? "true" : "false") << ",\n"
         << "  \"minimizeToTray\": " << (cfg.minimizeToTray ? "true" : "false") << ",\n"
         << "  \"autostart\": " << (cfg.autostart ? "true" : "false") << ",\n"
+        << "  \"warpEnabled\": " << (cfg.warpEnabled ? "true" : "false") << ",\n"
+        << "  \"warpRoutingMode\": \"" << jsonEscape(cfg.warpRoutingMode) << "\",\n"
+        << "  \"warpMtu\": " << cfg.warpMtu << ",\n"
         << "  \"aiUpstreamId\": \"" << jsonEscape(cfg.aiUpstreamId) << "\",\n"
         << "  \"customAiUpstream\": " << upstreamToJson(cfg.customAiUpstream) << ",\n"
         << "  \"defaultUpstreamId\": \"" << jsonEscape(cfg.defaultUpstreamId) << "\",\n"
@@ -434,13 +440,31 @@ bool configFromJson(const std::string& json, DesktopConfig& outCfg) {
     jsonExtractBool(json, "blockQuicFirewall", c.blockQuicFirewall);
     jsonExtractBool(json, "minimizeToTray", c.minimizeToTray);
     jsonExtractBool(json, "autostart", c.autostart);
+    jsonExtractBool(json, "warpEnabled", c.warpEnabled);
+    jsonExtractString(json, "warpRoutingMode", c.warpRoutingMode);
+    if (c.warpRoutingMode != "split" && c.warpRoutingMode != "global" && c.warpRoutingMode != "warp_only") {
+        c.warpRoutingMode = "split";
+    }
+    jsonExtractInt(json, "warpMtu", c.warpMtu);
+    if (c.warpMtu < 1200 || c.warpMtu > 1500) c.warpMtu = 1280;
 
     jsonExtractString(json, "aiUpstreamId", c.aiUpstreamId);
+    if (c.aiUpstreamId == "comss" || c.aiUpstreamId.empty()) {
+        c.aiUpstreamId = "magicdns";
+    }
     jsonExtractString(json, "defaultUpstreamId", c.defaultUpstreamId);
 
     std::string block;
     if (extractObjectBlock(json, "customAiUpstream", block)) {
         parseUpstreamFromBlock(block, c.customAiUpstream);
+        if (c.customAiUpstream.endpoint == "udp://100.100.100.100:53" ||
+            c.customAiUpstream.bootstrapIp == "100.100.100.100" ||
+            c.customAiUpstream.endpoint == "https://dns.comss.one/dns-query") {
+            c.customAiUpstream.protocol = "doh";
+            c.customAiUpstream.endpoint = "https://dns.magicdns.ru/dns-query";
+            c.customAiUpstream.bootstrapIp = "217.144.190.216";
+            c.customAiUpstream.port = 443;
+        }
     }
     if (extractObjectBlock(json, "customDefaultUpstream", block)) {
         parseUpstreamFromBlock(block, c.customDefaultUpstream);

@@ -464,4 +464,57 @@ uint32_t extractMinTtl(const uint8_t* dnsResp, size_t dnsRespLen, uint32_t defau
     return minTtl == 0 ? 1u : minTtl;
 }
 
+size_t extractIpv4Answers(const uint8_t* dnsResp,
+                          size_t dnsRespLen,
+                          uint32_t* outIps,
+                          size_t maxIps,
+                          uint32_t& outMinTtl) {
+    outMinTtl = 300u;
+    if (!dnsResp || !outIps || maxIps == 0 || dnsRespLen < 12) {
+        return 0;
+    }
+    const uint16_t qdCount = readBe16(dnsResp + 4);
+    const uint16_t anCount = readBe16(dnsResp + 6);
+    if (anCount == 0) {
+        return 0;
+    }
+
+    size_t offset = 12;
+    for (uint16_t i = 0; i < qdCount; ++i) {
+        if (!skipDnsName(dnsResp, dnsRespLen, offset) || offset + 4 > dnsRespLen) {
+            return 0;
+        }
+        offset += 4;
+    }
+
+    size_t count = 0;
+    bool foundTtl = false;
+    uint32_t minTtl = 3600u;
+    for (uint16_t i = 0; i < anCount && count < maxIps; ++i) {
+        if (!skipDnsName(dnsResp, dnsRespLen, offset) || offset + 10 > dnsRespLen) {
+            break;
+        }
+        const uint16_t rtype = readBe16(dnsResp + offset);
+        const uint16_t rclass = readBe16(dnsResp + offset + 2);
+        const uint32_t ttl = readBe32(dnsResp + offset + 4);
+        const uint16_t rdLen = readBe16(dnsResp + offset + 8);
+        offset += 10;
+        if (offset + rdLen > dnsRespLen) {
+            break;
+        }
+        if (rtype == kDnsTypeA && rclass == kDnsClassIN && rdLen == 4) {
+            outIps[count++] = readBe32(dnsResp + offset);
+            if (!foundTtl || ttl < minTtl) {
+                minTtl = ttl;
+                foundTtl = true;
+            }
+        }
+        offset += rdLen;
+    }
+    if (foundTtl) {
+        outMinTtl = minTtl < 30u ? 30u : (minTtl > 3600u ? 3600u : minTtl);
+    }
+    return count;
+}
+
 } // namespace veildns

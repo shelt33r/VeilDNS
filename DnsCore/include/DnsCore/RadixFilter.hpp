@@ -35,6 +35,13 @@ public:
     // Zero-allocation lookup. Input is matched case-insensitively with trailing dot ignored.
     bool matches(std::string_view domain) const;
 
+    // Paginated substring search across finalized rules for off-main-thread UI filtering.
+    // Writes matched domains separated by '\n' into outLines and returns total match count.
+    size_t searchRules(std::string_view query,
+                       size_t offset,
+                       size_t limit,
+                       std::string& outLines) const;
+
     size_t entryCount() const { return entries_.size(); }
     size_t memoryUsageBytes() const;
 

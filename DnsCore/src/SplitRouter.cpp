@@ -307,6 +307,70 @@ void SplitRouter::clearCache() {
     cache_.clear();
 }
 
+size_t SplitRouter::recordResolvedIps(std::string_view domain,
+                                      const uint8_t* dnsResp,
+                                      size_t dnsRespLen,
+                                      uint64_t nowSec) {
+    if (!dnsResp || dnsRespLen < 12) return 0;
+    uint32_t ips[16];
+    uint32_t minTtl = 300u;
+    const size_t n = extractIpv4Answers(dnsResp, dnsRespLen, ips, 16, minTtl);
+    if (n == 0) return 0;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (IpRouteTable::isExcludedDomesticDomain(domain) || whitelist_.matches(domain)) {
+        for (size_t i = 0; i < n; ++i) {
+            directExclusions_.insert(ips[i], nowSec, minTtl);
+        }
+        return n;
+    }
+    if (aiDomains_.matches(domain)) {
+        for (size_t i = 0; i < n; ++i) {
+            warpRoutes_.insert(ips[i], nowSec, minTtl);
+        }
+        return n;
+    }
+    return 0;
+}
+
+bool SplitRouter::shouldRouteIpToWarp(uint32_t ipv4HostOrder, uint64_t nowSec, int32_t warpMode) const {
+    if (IpRouteTable::isExcludedLocalIpv4(ipv4HostOrder)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (directExclusions_.contains(ipv4HostOrder, nowSec)) {
+        return false;
+    }
+    if (warpMode == 1) {
+        // Global WARP: everything except local subnets & domestic (.by/.ru) exclusions.
+        return true;
+    }
+    // Split mode (default): only IPs resolved from AI/foreign domain lists.
+    return warpRoutes_.contains(ipv4HostOrder, nowSec);
+}
+
+void SplitRouter::clearWarpRoutes() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    warpRoutes_.clear();
+    directExclusions_.clear();
+}
+
+size_t SplitRouter::searchRules(int32_t listType,
+                                std::string_view query,
+                                size_t offset,
+                                size_t limit,
+                                std::string& outLines) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    switch (listType) {
+        case 0: return whitelist_.searchRules(query, offset, limit, outLines);
+        case 1: return aiDomains_.searchRules(query, offset, limit, outLines);
+        case 2: return adblock_.searchRules(query, offset, limit, outLines);
+        default:
+            outLines.clear();
+            return 0;
+    }
+}
+
 RouterStats SplitRouter::getStats() const {
     std::lock_guard<std::mutex> lock(mutex_);
     RouterStats s;

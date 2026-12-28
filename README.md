@@ -13,7 +13,8 @@
 - **Zero-Allocation роутинг**: разбор IPv4/IPv6 + UDP/53 запросов, Whitelist → AdBlock (`0.0.0.0` / пустой `AAAA`) → AI Split-DNS + Anti-Leak (`AAAA`/`SVCB`/`HTTPS` → пустой `NOERROR`) → Default Upstream + TTL LRU-кэш.
 - **Анти-DPI защита**: Bootstrap IP (прямое подключение к DoH/DoT в обход DNS провайдера), нарезка `TLS ClientHello` по 3 байта, поддержка портов `:443`, `:8443`, `:853`.
 - **Встроенные AI-домены и автообновление**: базовый список AI-сервисов (автоматически с `*.`) + опциональные категории из `v2fly/domain-list-community` (`openai`, `anthropic`, `google-deepmind`, `perplexity`, `xai`, `cursor`, `github-copilot`, `windsurf`, `huggingface`, `poe`, `groq`).
-- **Встроенные серверы**: Comss.one DNS, ControlD Uncensored, проверенные DoH-резолверы (включая Lunemi DoH), Cloudflare, Google, Quad9, System DNS + Custom DoH/DoT.
+- **Встроенные серверы**: MagicDNS DoH (`https://dns.magicdns.ru/dns-query`, по умолчанию), AdGuard Unfiltered, ControlD Uncensored, проверенные DoH-резолверы (включая Lunemi DoH), Cloudflare, Google, Quad9, System DNS + Custom DoH/DoT.
+- **Опциональный Cloudflare WARP (WireGuard)**: выключен по умолчанию (zero-overhead без keepalive), компактный нативный C++17 `X25519` / `ChaCha20-Poly1305` / `Noise_IKpsk2` модуль, динамический Split-Routing (только иностранные домены или Global с исключением `.by`/`.ru` и локальных подсетей), `MTU = 1280`, отображение узла Cloudflare (`WAW` / `FRA` и т.д.).
 - **Проверка задержки по запросу**: кнопка «Проверить задержку» для разового замера пинга серверов без фоновых опросов.
 - **Списки AdBlock**: AdGuard DNS Filter, OISD Small, StevenBlack Hosts + ручные правила.
 - **Экономия ресурсов**: живой лог DNS в кольцевом буфере RAM (200 записей), опрашивается только при открытой вкладке «Журнал», плюс тумблер полного отключения журналирования.
@@ -87,7 +88,7 @@ cmake --build build-desktop --config Release
   - [StevenBlack/hosts](https://github.com/StevenBlack/hosts) (MIT)
 - **Инструменты и платформы:** Android Jetpack / Jetpack Compose и Kotlin (Apache 2.0), XcodeGen (MIT), Windows Schannel / WinHTTP / Winsock2.
 - **Вдохновение для дизайна и UX:** SecureDNS.
-- **Публичные и community DNS-резолверы:** Cloudflare, Google, Quad9, ControlD, Comss.one, Lunemi и другие DoH-провайдеры указаны исключительно для удобства пользователей. VeilDNS — независимый open-source клиент и **не аффилирован** ни с одним сторонним DNS-провайдером.
+- **Публичные и community DNS-резолверы:** Cloudflare, Google, Quad9, MagicDNS, ControlD, AdGuard Unfiltered, Lunemi и другие DoH-провайдеры указаны исключительно для удобства пользователей. VeilDNS — независимый open-source клиент и **не аффилирован** ни с одним сторонним DNS-провайдером.
 
 ## Отказ от ответственности
 

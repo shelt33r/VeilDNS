@@ -220,7 +220,7 @@ public:
                 continue;
             }
 
-            if (st != SEC_E_OK && st != SEC_I_CONTINUE_NEEDED && st != SEC_I_INCOMPLETE_CREDENTIALS) {
+            if (st != SEC_E_OK && st != SEC_I_CONTINUE_NEEDED) {
                 if (outBuf2.pvBuffer) FreeContextBuffer(outBuf2.pvBuffer);
                 close();
                 return false;

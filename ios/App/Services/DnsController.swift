@@ -46,11 +46,21 @@ final class DnsController: ObservableObject {
     }
 
     func refreshTelemetry(includeLogs: Bool = false) {
-        stats = store.loadStats()
-        if !config.loggingEnabled {
-            logs = []
-        } else if includeLogs {
-            logs = store.loadLogs()
+        let shouldLoadLogs = config.loggingEnabled && includeLogs
+        let loggingEnabled = config.loggingEnabled
+        let storeRef = store
+        Task.detached(priority: .utility) { [weak self] in
+            let nextStats = storeRef.loadStats()
+            let nextLogs: [VeilLogEntry]? = shouldLoadLogs ? storeRef.loadLogs() : (loggingEnabled ? nil : [])
+            await MainActor.run {
+                guard let self else { return }
+                if self.stats != nextStats {
+                    self.stats = nextStats
+                }
+                if let nextLogs, self.logs != nextLogs {
+                    self.logs = nextLogs
+                }
+            }
         }
     }
 

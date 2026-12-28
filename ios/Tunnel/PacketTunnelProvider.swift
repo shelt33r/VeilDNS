@@ -1,5 +1,7 @@
 import Foundation
+import Network
 import NetworkExtension
+import Security
 
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let bridge = DnsCoreBridge(cacheCapacity: 2048)
@@ -7,7 +9,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var config = VeilConfig()
     private var lastFlush: TimeInterval = 0
     private var lastPersist: TimeInterval = 0
-    private var running = false
+    private let stateLock = NSLock()
+    private var _running = false
+    private var warpHandle: VeilWarpHandle?
+    private var warpConnection: NWConnection?
+    private var warpKeepaliveTimer: DispatchSourceTimer?
+    private let warpQueue = DispatchQueue(label: "dev.shelt33r.veildns.warp")
+
+    private var isRunning: Bool {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return _running
+        }
+        set {
+            stateLock.lock()
+            _running = newValue
+            stateLock.unlock()
+        }
+    }
 
     override func startTunnel(options: [String : NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         config = store.loadConfig()
@@ -21,39 +41,203 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let dns = NEDNSSettings(servers: [VeilDefaults.tunnelDnsIp])
         dns.matchDomains = [""]
         settings.dnsSettings = dns
-        settings.mtu = 1500
+        settings.mtu = NSNumber(value: config.warpEnabled ? VeilDefaults.warpMtu : 1500)
 
         setTunnelNetworkSettings(settings) { [weak self] error in
-            guard error == nil else {
+            guard let self = self, error == nil else {
                 completionHandler(error)
                 return
             }
-            self?.running = true
-            self?.readPacketsLoop()
+            self.isRunning = true
+            self.readPacketsLoop()
+            if self.config.warpEnabled {
+                Task { await self.startWarpSessionIfNeeded() }
+            }
             completionHandler(nil)
         }
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
-        running = false
+        isRunning = false
+        stopWarpSession()
         persistTelemetry(force: true)
         completionHandler()
     }
 
+    private func startWarpSessionIfNeeded() async {
+        let creds: WarpCredentials
+        if let saved = WarpKeychainStore.shared.load() {
+            creds = saved
+        } else if let reg = try? await WarpClient.registerNewAccount() {
+            WarpKeychainStore.shared.save(reg)
+            creds = reg
+        } else {
+            return
+        }
+        guard isRunning,
+              let privData = creds.privateKeyData, privData.count == 32,
+              let peerData = creds.peerPublicKeyData, peerData.count == 32 else { return }
+        let resData = creds.reservedData
+
+        let handle: VeilWarpHandle? = privData.withUnsafeBytes { privPtr in
+            peerData.withUnsafeBytes { peerPtr in
+                resData.withUnsafeBytes { resPtr in
+                    veildns_warp_create(
+                        privPtr.bindMemory(to: UInt8.self).baseAddress,
+                        peerPtr.bindMemory(to: UInt8.self).baseAddress,
+                        resPtr.bindMemory(to: UInt8.self).baseAddress
+                    )
+                }
+            }
+        }
+        guard let warp = handle else { return }
+        self.warpHandle = warp
+
+        let portNum = NWEndpoint.Port(rawValue: UInt16(clamping: creds.endpointPort)) ?? 2408
+        let conn = NWConnection(host: NWEndpoint.Host(creds.endpointHost), port: portNum, using: .udp)
+        self.warpConnection = conn
+
+        conn.stateUpdateHandler = { [weak self] state in
+            guard let self = self else { return }
+            if case .ready = state {
+                self.sendWarpHandshakeInit(handle: warp, conn: conn, assignedIpv4: creds.assignedIpv4)
+            }
+        }
+        conn.start(queue: warpQueue)
+    }
+
+    private func sendWarpHandshakeInit(handle: VeilWarpHandle, conn: NWConnection, assignedIpv4: String) {
+        var ephSeed = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, 32, &ephSeed) == errSecSuccess else { return }
+        var senderIdx: UInt32 = 1
+        _ = SecRandomCopyBytes(kSecRandomDefault, 4, &senderIdx)
+        if senderIdx == 0 { senderIdx = 1 }
+
+        let now = Date().timeIntervalSince1970
+        let sec = UInt64(max(0, now))
+        let nsec = UInt32((now - Double(sec)) * 1_000_000_000.0)
+        var initPkt = [UInt8](repeating: 0, count: 148)
+        let ok = veildns_warp_build_handshake_init(handle, ephSeed, senderIdx, sec, nsec, &initPkt)
+        guard ok == 1 else { return }
+
+        conn.send(content: Data(initPkt), completion: .contentProcessed { [weak self] err in
+            guard let self = self, err == nil else { return }
+            self.receiveWarpLoop(handle: handle, conn: conn, assignedIpv4: assignedIpv4)
+        })
+    }
+
+    private func receiveWarpLoop(handle: VeilWarpHandle, conn: NWConnection, assignedIpv4: String) {
+        guard isRunning, warpHandle == handle else { return }
+        conn.receiveMessage { [weak self] data, _, _, err in
+            guard let self = self, self.isRunning, err == nil else { return }
+            if let data = data, !data.isEmpty {
+                if veildns_warp_is_established(handle) == 0 && data.count >= 92 {
+                    let ok = data.withUnsafeBytes { raw in
+                        veildns_warp_process_handshake_resp(
+                            handle,
+                            raw.bindMemory(to: UInt8.self).baseAddress,
+                            data.count
+                        )
+                    }
+                    if ok == 1 {
+                        self.applyWarpNetworkSettings(assignedIpv4: assignedIpv4)
+                        self.startWarpKeepalive(handle: handle, conn: conn)
+                    }
+                } else if veildns_warp_is_established(handle) == 1 {
+                    var ipOut = [UInt8](repeating: 0, count: 2048)
+                    let decoded = data.withUnsafeBytes { raw in
+                        veildns_warp_decrypt_transport(
+                            handle,
+                            raw.bindMemory(to: UInt8.self).baseAddress,
+                            data.count,
+                            &ipOut,
+                            ipOut.count
+                        )
+                    }
+                    if decoded > 0 {
+                        let outData = Data(ipOut.prefix(Int(decoded)))
+                        let proto: NSNumber = ((outData[0] >> 4) == 6) ? NSNumber(value: AF_INET6) : NSNumber(value: AF_INET)
+                        self.packetFlow.writePackets([outData], withProtocols: [proto])
+                    }
+                }
+            }
+            self.receiveWarpLoop(handle: handle, conn: conn, assignedIpv4: assignedIpv4)
+        }
+    }
+
+    private func applyWarpNetworkSettings(assignedIpv4: String) {
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: VeilDefaults.tunnelDnsIp)
+        let ipv4 = NEIPv4Settings(addresses: [assignedIpv4], subnetMasks: ["255.255.255.255"])
+        if config.warpRoutingMode == "global" || config.warpRoutingMode == "warp_only" {
+            ipv4.includedRoutes = [NEIPv4Route.default()]
+            ipv4.excludedRoutes = [
+                NEIPv4Route(destinationAddress: "10.0.0.0", subnetMask: "255.0.0.0"),
+                NEIPv4Route(destinationAddress: "100.64.0.0", subnetMask: "255.192.0.0"),
+                NEIPv4Route(destinationAddress: "127.0.0.0", subnetMask: "255.0.0.0"),
+                NEIPv4Route(destinationAddress: "169.254.0.0", subnetMask: "255.255.0.0"),
+                NEIPv4Route(destinationAddress: "172.16.0.0", subnetMask: "255.240.0.0"),
+                NEIPv4Route(destinationAddress: "192.168.0.0", subnetMask: "255.255.0.0"),
+                NEIPv4Route(destinationAddress: "224.0.0.0", subnetMask: "240.0.0.0")
+            ]
+        } else {
+            ipv4.includedRoutes = [NEIPv4Route(destinationAddress: VeilDefaults.tunnelDnsIp, subnetMask: "255.255.255.255")]
+        }
+        settings.ipv4Settings = ipv4
+        let dns = NEDNSSettings(servers: [VeilDefaults.tunnelDnsIp])
+        dns.matchDomains = [""]
+        settings.dnsSettings = dns
+        settings.mtu = NSNumber(value: VeilDefaults.warpMtu)
+        setTunnelNetworkSettings(settings) { _ in }
+    }
+
+    private func startWarpKeepalive(handle: VeilWarpHandle, conn: NWConnection) {
+        warpKeepaliveTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: warpQueue)
+        timer.schedule(deadline: .now() + 25, repeating: 25)
+        timer.setEventHandler { [weak self] in
+            guard let self = self, self.isRunning, self.warpHandle == handle else { return }
+            var ka = [UInt8](repeating: 0, count: 64)
+            let n = veildns_warp_build_keepalive(handle, &ka, ka.count)
+            if n > 0 {
+                conn.send(content: Data(ka.prefix(n)), completion: .idempotent)
+            }
+        }
+        timer.resume()
+        warpKeepaliveTimer = timer
+    }
+
+    private func stopWarpSession() {
+        warpKeepaliveTimer?.cancel()
+        warpKeepaliveTimer = nil
+        warpConnection?.cancel()
+        warpConnection = nil
+        if let h = warpHandle {
+            warpHandle = nil
+            veildns_warp_destroy(h)
+        }
+    }
+
     private func applyConfig() {
+        let warpOnly = config.warpEnabled && config.warpRoutingMode == "warp_only"
         bridge.setFlagsWithAdBlock(
             config.adBlockEnabled,
-            aiSplit: config.aiSplitEnabled,
-            antiLeak: config.antiLeakEnabled,
+            aiSplit: warpOnly ? false : config.aiSplitEnabled,
+            antiLeak: warpOnly ? false : config.antiLeakEnabled,
             tlsFragment: config.tlsFragmentEnabled,
             fragmentSize: UInt16(max(1, config.tlsFragmentSize))
         )
         bridge.setLoggingEnabled(config.loggingEnabled)
         let extraAi = store.loadAiCategoryRules()
-        let combinedAi = extraAi.isEmpty
-            ? config.aiDomains.joined(separator: "\n")
-            : config.aiDomains.joined(separator: "\n") + "\n" + extraAi
-        bridge.setAiDomainsText(combinedAi)
+        var builtinLines: [String] = []
+        for cat in config.aiCategories where cat.enabled {
+            if let list = VeilDefaults.builtinCategoryDomains[cat.id] {
+                builtinLines.append(contentsOf: list)
+            }
+        }
+        var chunks = [config.aiDomains.joined(separator: "\n")]
+        if !builtinLines.isEmpty { chunks.append(builtinLines.joined(separator: "\n")) }
+        if !extraAi.isEmpty { chunks.append(extraAi) }
+        bridge.setAiDomainsText(chunks.joined(separator: "\n"))
         bridge.setWhitelistText(config.whitelistDomains.joined(separator: "\n"))
         bridge.clearAdBlock()
         bridge.addAdBlockRulesText(VeilDefaults.baselineAdBlockRules)
@@ -64,9 +248,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func readPacketsLoop() {
-        guard running else { return }
+        guard isRunning else { return }
         packetFlow.readPackets { [weak self] packets, protocols in
-            guard let self = self, self.running else { return }
+            guard let self = self, self.isRunning else { return }
             let flushTs = self.store.lastCacheFlushTimestamp()
             if flushTs > self.lastFlush {
                 self.lastFlush = flushTs
@@ -78,6 +262,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             var outProtocols: [NSNumber] = []
 
             for (index, packet) in packets.enumerated() {
+                guard index < protocols.count else { break }
                 var reply: NSData?
                 let action = self.bridge.processIpPacket(packet, nowSec: nowSec, outPacket: &reply)
                 if (action == Int32(VEILDNS_ACTION_BLOCK_AD.rawValue) ||
@@ -90,8 +275,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                           action == Int32(VEILDNS_ACTION_FORWARD_DEFAULT.rawValue) {
                     let useAi = (action == Int32(VEILDNS_ACTION_FORWARD_AI.rawValue))
                     let proto = protocols[index]
-                    Task {
-                        await self.forwardAndWrite(packet: packet, protocolNumber: proto, useAi: useAi)
+                    Task { [weak self] in
+                        await self?.forwardAndWrite(packet: packet, protocolNumber: proto, useAi: useAi)
+                    }
+                } else if let warp = self.warpHandle,
+                          let conn = self.warpConnection,
+                          veildns_warp_is_established(warp) == 1,
+                          packet.count >= 20,
+                          (packet[0] >> 4) == 4 {
+                    var wgOut = [UInt8](repeating: 0, count: 2048)
+                    let wgLen = packet.withUnsafeBytes { raw in
+                        veildns_warp_encrypt_transport(
+                            warp,
+                            raw.bindMemory(to: UInt8.self).baseAddress,
+                            packet.count,
+                            &wgOut,
+                            wgOut.count
+                        )
+                    }
+                    if wgLen > 0 {
+                        conn.send(content: Data(wgOut.prefix(wgLen)), completion: .idempotent)
                     }
                 }
             }
@@ -112,7 +315,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard packet.count > dnsOffset else { return }
 
         let dnsQuery = packet.subdata(in: dnsOffset..<packet.count)
-        let upstream = useAi ? config.activeAiUpstream() : config.activeDefaultUpstream()
+        let warpOnly = config.warpEnabled && config.warpRoutingMode == "warp_only"
+        let upstream = (useAi && !warpOnly) ? config.activeAiUpstream() : config.activeDefaultUpstream()
         guard let dnsResp = await DohDotTransport.shared.forward(
             dnsQuery: dnsQuery,
             upstream: upstream,
@@ -120,6 +324,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             tlsFragmentSize: config.tlsFragmentSize
         ) else { return }
 
+        guard isRunning else { return }
         if ipVersion == 4, let replyPacket = Self.wrapIpv4UdpReply(req: packet, ipHeaderLen: ipHeaderLen, dnsResp: dnsResp) {
             packetFlow.writePackets([replyPacket], withProtocols: [protocolNumber])
         }
@@ -129,6 +334,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard req.count >= ipHeaderLen + 8, ipHeaderLen >= 20 else { return nil }
         let udpLen = 8 + dnsResp.count
         let totalLen = 20 + udpLen
+        guard totalLen <= 65535 else { return nil }
         var out = Data(count: totalLen)
         out[0] = 0x45
         out[2] = UInt8((totalLen >> 8) & 0xFF)

@@ -116,14 +116,18 @@ bool LocalDnsServer::start(std::string& outError) {
 void LocalDnsServer::stop() {
     if (!running_.exchange(false)) return;
 
-    uintptr_t s4 = sock4_.exchange(0);
-    if (s4 != 0) closesocket(static_cast<SOCKET>(s4));
-    uintptr_t s6 = sock6_.exchange(0);
-    if (s6 != 0) closesocket(static_cast<SOCKET>(s6));
+    const uintptr_t kInvalid = static_cast<uintptr_t>(INVALID_SOCKET);
+    uintptr_t s4 = sock4_.exchange(kInvalid);
+    if (s4 != kInvalid) closesocket(static_cast<SOCKET>(s4));
+    uintptr_t s6 = sock6_.exchange(kInvalid);
+    if (s6 != kInvalid) closesocket(static_cast<SOCKET>(s6));
     ipv6Listening_.store(false);
 
     if (thread4_.joinable()) thread4_.join();
     if (thread6_.joinable()) thread6_.join();
+
+    std::unique_lock<std::mutex> lk(workerMtx_);
+    workerCv_.wait(lk, [this]() { return activeWorkers_.load() == 0; });
     logEvent("i Local DNS proxy stopped");
 }
 
@@ -143,7 +147,18 @@ void LocalDnsServer::serveLoop(uintptr_t sockHandle, bool /*isIpv6*/) {
         std::vector<uint8_t> query(buf, buf + r);
         std::vector<uint8_t> client(addrBuf, addrBuf + addrLen);
 
+        activeWorkers_.fetch_add(1);
         std::thread([this, sockHandle, q = std::move(query), c = std::move(client)]() {
+            struct WorkerGuard {
+                LocalDnsServer* self;
+                ~WorkerGuard() {
+                    if (self->activeWorkers_.fetch_sub(1) == 1) {
+                        std::lock_guard<std::mutex> lk(self->workerMtx_);
+                        self->workerCv_.notify_all();
+                    }
+                }
+            } guard{this};
+            if (!running_.load()) return;
             handleQuery(sockHandle, q.data(), q.size(), c);
         }).detach();
     }

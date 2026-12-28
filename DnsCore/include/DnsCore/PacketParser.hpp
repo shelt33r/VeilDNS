@@ -70,6 +70,13 @@ bool wrapUdpIpResponse(const DnsQueryInfo& reqInfo,
 // Extracts the minimum TTL across answer records in a DNS response (clamped to [minTtl, maxTtl]).
 uint32_t extractMinTtl(const uint8_t* dnsResp, size_t dnsRespLen, uint32_t defaultTtl = 60, uint32_t maxTtl = 3600);
 
+// Extracts IPv4 A answer records (host-order uint32) and minimum TTL without heap allocation.
+size_t extractIpv4Answers(const uint8_t* dnsResp,
+                          size_t dnsRespLen,
+                          uint32_t* outIps,
+                          size_t maxIps,
+                          uint32_t& outMinTtl);
+
 // Helper to verify IPv4 header checksum (used by tests and diagnostics).
 uint16_t computeIpv4Checksum(const uint8_t* header, size_t headerLen);
 
