@@ -18,6 +18,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var pathMonitor: NWPathMonitor?
     private var lastPathInterfaceType: NWInterface.InterfaceType?
     private let warpQueue = DispatchQueue(label: "dev.shelt33r.veildns.warp")
+    private var rxPacketCount: UInt64 = 0
+    private var fwdOkCount: UInt64 = 0
+    private var fwdFailCount: UInt64 = 0
+    private var lastForwardError: String = ""
 
     private var isRunning: Bool {
         get {
@@ -33,7 +37,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func startTunnel(options: [String : NSObject]?, completionHandler: @escaping (Error?) -> Void) {
-        config = store.loadConfig()
+        if let proto = protocolConfiguration as? NETunnelProviderProtocol,
+           let cfgJson = proto.providerConfiguration?["config_json"] as? String,
+           let data = cfgJson.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(VeilConfig.self, from: data) {
+            config = decoded.migrated()
+        } else {
+            config = store.loadConfig()
+        }
         applyConfig()
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: VeilDefaults.tunnelDnsIp)
@@ -68,6 +79,54 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         stopWarpSession()
         persistTelemetry(force: true)
         completionHandler()
+    }
+
+    override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        let cmd = String(data: messageData, encoding: .utf8) ?? ""
+        if cmd == "telemetry" {
+            let dict = bridge.statsDictionary()
+            var stats = VeilStats()
+            stats.totalQueries = dict["totalQueries"]?.uint64Value ?? 0
+            stats.adsBlocked = dict["adsBlocked"]?.uint64Value ?? 0
+            stats.aiRouted = dict["aiRouted"]?.uint64Value ?? 0
+            stats.antiLeakBlocked = dict["antiLeakBlocked"]?.uint64Value ?? 0
+            stats.cacheHits = dict["cacheHits"]?.uint64Value ?? 0
+            stats.whitelistHits = dict["whitelistHits"]?.uint64Value ?? 0
+            stats.domainCount = dict["domainCount"]?.uint64Value ?? 0
+            stats.memoryBytes = dict["memoryBytes"]?.uint64Value ?? 0
+            stats.cacheEntries = dict["cacheEntries"]?.uint64Value ?? 0
+
+            var logs: [VeilLogEntry] = []
+            if config.loggingEnabled {
+                let rawLogs = bridge.recentLogs(withLimit: 100)
+                logs = rawLogs.compactMap { entry in
+                    guard let domain = entry["domain"] as? String,
+                          let qtype = (entry["qtype"] as? NSNumber)?.intValue,
+                          let action = (entry["action"] as? NSNumber)?.intValue,
+                          let ts = (entry["timestampSec"] as? NSNumber)?.uint64Value else { return nil }
+                    return VeilLogEntry(timestampSec: ts, qtype: qtype, action: action, domain: domain)
+                }
+            }
+
+            stateLock.lock()
+            let diag = "rx=\(rxPacketCount) ok=\(fwdOkCount) fail=\(fwdFailCount)" + (lastForwardError.isEmpty ? "" : " \(lastForwardError)")
+            stateLock.unlock()
+
+            struct TelemetryPayload: Codable {
+                let stats: VeilStats
+                let logs: [VeilLogEntry]
+                let diag: String
+            }
+            let payload = TelemetryPayload(stats: stats, logs: logs, diag: diag)
+            completionHandler?(try? JSONEncoder().encode(payload))
+            return
+        }
+        if cmd == "flush_cache" {
+            bridge.clearCache()
+            completionHandler?(Data("ok".utf8))
+            return
+        }
+        completionHandler?(nil)
     }
 
     private func startPathMonitor() {
@@ -317,6 +376,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
 
             let nowSec = UInt64(Date().timeIntervalSince1970)
+            stateLock.lock()
+            rxPacketCount += UInt64(packets.count)
+            stateLock.unlock()
             var outPackets: [Data] = []
             var outProtocols: [NSNumber] = []
 
@@ -391,7 +453,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             upstream: upstream,
             tlsFragmentEnabled: config.tlsFragmentEnabled,
             tlsFragmentSize: config.tlsFragmentSize
-        ) else { return }
+        ) else {
+            stateLock.lock()
+            fwdFailCount += 1
+            lastForwardError = "doh_nil:\(upstream.id)"
+            stateLock.unlock()
+            return
+        }
+        stateLock.lock()
+        fwdOkCount += 1
+        stateLock.unlock()
 
         guard isRunning else { return }
         if let q = Self.extractQuestion(dnsQuery) {

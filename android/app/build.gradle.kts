@@ -32,7 +32,7 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags("-std=c++17", "-fexceptions")
-                arguments("-DANDROID_STL=c++_shared")
+                arguments("-DANDROID_STL=c++_static")
             }
         }
         resourceConfigurations += listOf("en", "ru")

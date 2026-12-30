@@ -75,6 +75,34 @@ final class DnsController: ObservableObject {
     }
 
     func refreshTelemetry(includeLogs: Bool = false) {
+        // When App Group is unavailable (free/sideload cert) or PacketTunnel is running,
+        // pull live stats/logs directly from the extension via IPC.
+        if mode == .packetTunnel,
+           let session = tunnelManager?.connection as? NETunnelProviderSession,
+           session.status == .connected {
+            let msg = Data("telemetry".utf8)
+            try? session.sendProviderMessage(msg) { [weak self] respData in
+                guard let self, let respData else { return }
+                struct TelemetryPayload: Codable {
+                    let stats: VeilStats
+                    let logs: [VeilLogEntry]
+                    let diag: String
+                }
+                guard let payload = try? JSONDecoder().decode(TelemetryPayload.self, from: respData) else { return }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if self.stats != payload.stats { self.stats = payload.stats }
+                    if includeLogs && self.config.loggingEnabled && self.logs != payload.logs {
+                        self.logs = payload.logs
+                    }
+                    if !self.appGroupOk && !payload.diag.isEmpty {
+                        self.lastErrorText = payload.diag
+                    }
+                }
+            }
+            return
+        }
+
         let shouldLoadLogs = config.loggingEnabled && includeLogs
         let loggingEnabled = config.loggingEnabled
         let storeRef = store
@@ -95,6 +123,11 @@ final class DnsController: ObservableObject {
 
     func clearCache() {
         store.requestCacheFlush()
+        if mode == .packetTunnel,
+           let session = tunnelManager?.connection as? NETunnelProviderSession,
+           session.status == .connected {
+            try? session.sendProviderMessage(Data("flush_cache".utf8), responseHandler: nil)
+        }
         showBanner(VeilStrings(config.language).cacheCleared)
     }
 
@@ -326,15 +359,21 @@ final class DnsController: ObservableObject {
             }
 
             let tunnelBundleId = (Bundle.main.bundleIdentifier ?? "dev.shelt33r.veildns") + ".tunnel"
+            let cfgJson = (try? JSONEncoder().encode(config)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
             let existingProto = manager.protocolConfiguration as? NETunnelProviderProtocol
+            let existingCfgJson = existingProto?.providerConfiguration?["config_json"] as? String
             let needsSave = existingProto?.providerBundleIdentifier != tunnelBundleId ||
                 existingProto?.serverAddress != VeilDefaults.tunnelDnsIp ||
+                existingCfgJson != cfgJson ||
                 !manager.isEnabled
 
             if needsSave {
                 let proto = NETunnelProviderProtocol()
                 proto.providerBundleIdentifier = tunnelBundleId
                 proto.serverAddress = VeilDefaults.tunnelDnsIp
+                if !cfgJson.isEmpty {
+                    proto.providerConfiguration = ["config_json": cfgJson]
+                }
                 manager.protocolConfiguration = proto
                 manager.localizedDescription = "VeilDNS"
                 manager.isEnabled = true
