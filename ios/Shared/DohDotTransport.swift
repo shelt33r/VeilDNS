@@ -260,7 +260,15 @@ final class DohDotTransport {
     }
 
     func pingServer(_ upstream: DnsUpstream, tlsFragmentEnabled: Bool, tlsFragmentSize: Int) async -> Int? {
-        guard upstream.protocolType != .system else { return nil }
+        return await pingServerDetail(
+            upstream,
+            tlsFragmentEnabled: tlsFragmentEnabled,
+            tlsFragmentSize: tlsFragmentSize
+        ).ms
+    }
+
+    func pingServerDetail(_ upstream: DnsUpstream, tlsFragmentEnabled: Bool, tlsFragmentSize: Int) async -> (ms: Int?, err: String?) {
+        guard upstream.protocolType != .system else { return (nil, nil) }
         // Minimal A-record query for chatgpt.com
         let query = Data([
             0x13, 0x37, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -275,8 +283,11 @@ final class DohDotTransport {
             tlsFragmentSize: tlsFragmentSize,
             timeout: 5.0,
             allowUrlSessionFallback: true
-        ), resp.count >= 12 else { return nil }
-        return max(1, Int(Date().timeIntervalSince(start) * 1000))
+        ), resp.count >= 12 else {
+            let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+            return (nil, elapsed >= 4500 ? "TIMEOUT" : "ERR")
+        }
+        return (max(1, Int(Date().timeIntervalSince(start) * 1000)), nil)
     }
 
     private func tcpProbe(host: String, port: UInt16) async -> Bool {

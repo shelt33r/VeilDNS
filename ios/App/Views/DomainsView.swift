@@ -141,7 +141,7 @@ struct DomainsView: View {
                                 }
                                 Spacer()
                                 if let ms = controller.serverLatencies[u.id] {
-                                    latencyBadge(ms)
+                                    latencyBadge(ms, errorLabel: controller.serverErrors[u.id])
                                 }
                             }
                         }
@@ -165,7 +165,7 @@ struct DomainsView: View {
                                 Text(u.name).foregroundColor(.white).font(.system(size: 14))
                                 Spacer()
                                 if let ms = controller.serverLatencies[u.id] {
-                                    latencyBadge(ms)
+                                    latencyBadge(ms, errorLabel: controller.serverErrors[u.id])
                                 }
                             }
                         }
@@ -388,9 +388,9 @@ struct DomainsView: View {
         }
     }
 
-    private func latencyBadge(_ ms: Int) -> some View {
+    private func latencyBadge(_ ms: Int, errorLabel: String? = nil) -> some View {
         let color: Color = ms < 0 ? VeilTheme.accent : (ms < 250 ? VeilTheme.activeGreen : (ms < 600 ? VeilTheme.warningAmber : VeilTheme.accent))
-        let text = ms < 0 ? "ERR" : "\(ms) ms"
+        let text = ms < 0 ? (errorLabel ?? "ERR") : "\(ms) ms"
         return Text(text)
             .font(.system(size: 11, weight: .bold).monospacedDigit())
             .foregroundColor(color)

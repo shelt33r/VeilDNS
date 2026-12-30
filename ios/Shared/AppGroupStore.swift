@@ -4,6 +4,7 @@ final class AppGroupStore {
     static let shared = AppGroupStore()
 
     private let defaults: UserDefaults
+    let isGroupAccessible: Bool
     private let keyConfig = "veildns_config_json"
     private let keyStats = "veildns_stats_json"
     private let keyLogs = "veildns_logs_json"
@@ -12,7 +13,10 @@ final class AppGroupStore {
     private let keyAiLastUpdated = "veildns_ai_last_updated"
 
     private init() {
-        defaults = UserDefaults(suiteName: VeilDefaults.appGroupId) ?? .standard
+        let suite = UserDefaults(suiteName: VeilDefaults.appGroupId)
+        let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: VeilDefaults.appGroupId)
+        isGroupAccessible = (suite != nil && container != nil)
+        defaults = suite ?? .standard
     }
 
     func saveConfig(_ config: VeilConfig) {

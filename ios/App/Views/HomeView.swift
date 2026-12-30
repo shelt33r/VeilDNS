@@ -42,11 +42,26 @@ struct HomeView: View {
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(.white)
 
-                    Text("\(controller.mode.rawValue)")
+                    Text("\(controller.mode.rawValue) • \(controller.vpnStatusText)")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(VeilTheme.secondaryText)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
+
+                    if !controller.appGroupOk {
+                        Text(s.isRu ? "AppGroup недоступен (cert)" : "AppGroup unavailable (cert)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(VeilTheme.warningAmber)
+                    }
+
+                    if !controller.lastErrorText.isEmpty {
+                        Text(controller.lastErrorText)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundColor(VeilTheme.accent)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                            .padding(.horizontal, 8)
+                    }
 
                     Button {
                         controller.toggleConnection()
