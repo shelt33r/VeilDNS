@@ -124,7 +124,19 @@ inline const char* kEmbeddedUiPart1 = R"HTML(<!DOCTYPE html>
   .log-row {
     background: var(--elev); border-radius: 10px; padding: 9px 11px; margin-bottom: 8px;
   }
-  .chip { font-size: 11px; padding: 4px 8px; border-radius: 6px; background: #141418; }
+  .chip {
+    font-size: 11px; padding: 4px 8px; border-radius: 6px; background: #141418;
+    border: 1px solid transparent; transition: background .12s ease, border-color .12s ease;
+  }
+  .chip.active-white {
+    background: rgba(52,199,89,0.2); color: var(--green); border-color: rgba(52,199,89,0.55); opacity: 1;
+  }
+  .chip.active-ai {
+    background: rgba(10,132,255,0.22); color: #5AC8FA; border-color: rgba(10,132,255,0.55); opacity: 1;
+  }
+  .chip.active-block {
+    background: rgba(233,30,90,0.22); color: var(--accent); border-color: rgba(233,30,90,0.55); opacity: 1;
+  }
   .tabs {
     position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%);
     display: flex; gap: 3px; padding: 4px; border-radius: 999px;
@@ -498,12 +510,27 @@ function applyStatusView(data) {
   if (currentTab === 'logs') {
     const box = document.getElementById('dnsLogs');
     const logs = data.logs || [];
-    const sig = logs.map(l => `${l.timestamp || ''}|${l.domain}|${l.qtypeLabel}|${l.actionLabel}`).join(';');
+    const cfg = data.config || {};
+    const wlSet = new Set((cfg.whitelistDomains || []).map(normDomain));
+    const aiSet = new Set((cfg.aiDomains || []).map(normDomain));
+    const blkSet = new Set((cfg.customAdBlockRules || []).map(normDomain));
+    const listOf = d => {
+      const nd = normDomain(d);
+      if (wlSet.has(nd)) return 0;
+      if (aiSet.has(nd)) return 1;
+      if (blkSet.has(nd)) return 2;
+      return -1;
+    };
+    const sig = logs.map(l => `${l.timestamp || ''}|${l.domain}|${l.qtypeLabel}|${l.actionLabel}|${listOf(l.domain)}`).join(';');
     if (box.dataset.sig !== sig) {
       box.dataset.sig = sig;
       box.innerHTML = logs.map(l => {
         const safeDom = escHtml(l.domain);
         const jsDom = escHtml(JSON.stringify(String(l.domain || '')));
+        const cur = listOf(l.domain);
+        const cls = (idx, activeCls) => cur === idx ? `chip ${activeCls}` : 'chip';
+        const lbl = (idx, key) => cur === idx ? `${t(key)} ✓` : t(key);
+        const dis = idx => cur === idx ? 'disabled' : '';
         return `
       <div class="log-row">
         <div class="row">
@@ -511,9 +538,9 @@ function applyStatusView(data) {
           <span class="tnum" style="font-size:11px;color:var(--sec);">${escHtml(l.qtypeLabel)} • ${escHtml(l.actionLabel)}</span>
         </div>
         <div style="display:flex;gap:6px;margin-top:6px;">
-          <button class="chip" onclick="quickRule(0,${jsDom})">${t('chipWhite')}</button>
-          <button class="chip" onclick="quickRule(1,${jsDom})">${t('chipAi')}</button>
-          <button class="chip" onclick="quickRule(2,${jsDom})">${t('chipBlock')}</button>
+          <button class="${cls(0,'active-white')}" ${dis(0)} onclick="quickRule(0,${jsDom})">${lbl(0,'chipWhite')}</button>
+          <button class="${cls(1,'active-ai')}" ${dis(1)} onclick="quickRule(1,${jsDom})">${lbl(1,'chipAi')}</button>
+          <button class="${cls(2,'active-block')}" ${dis(2)} onclick="quickRule(2,${jsDom})">${lbl(2,'chipBlock')}</button>
         </div>
       </div>`;
       }).join('');
@@ -629,9 +656,29 @@ async function updateAdLists() {
   toast(t('btnUpdAd') + ': ' + (r.count || 0));
 }
 
+function normDomain(d) {
+  return String(d || '').trim().replace(/\.+$/, '').toLowerCase();
+}
+
 async function quickRule(listType, domain) {
-  await api('/api/quick_rule', 'POST', { listType, domain });
-  toast('+ ' + domain);
+  const r = await api('/api/quick_rule', 'POST', { listType, domain });
+  if (!r || !r.ok) return;
+  if (lastState && lastState.config) {
+    lastState.config.whitelistDomains = r.whitelistDomains || [];
+    lastState.config.aiDomains = r.aiDomains || [];
+    lastState.config.customAdBlockRules = r.customAdBlockRules || [];
+  }
+  const aiTxt = document.getElementById('aiDomainsTxt');
+  const wlTxt = document.getElementById('whitelistTxt');
+  const adTxt = document.getElementById('adRulesTxt');
+  if (aiTxt) aiTxt.value = (r.aiDomains || []).join('\n');
+  if (wlTxt) wlTxt.value = (r.whitelistDomains || []).join('\n');
+  if (adTxt) adTxt.value = (r.customAdBlockRules || []).join('\n');
+  if (lastState) applyStatusView(lastState);
+  const catName = listType === 0 ? t('chipWhite') : (listType === 1 ? t('chipAi') : t('chipBlock'));
+  if (r.status === 'exists') toast(`${domain}: ${t('ruleExists')} (${catName})`);
+  else if (r.status === 'moved') toast(`${domain} → ${catName} ✓`);
+  else toast(`+ ${domain} → ${catName}`);
 }
 
 async function copyCfg() { await api('/api/copy_config', 'POST'); toast(t('copyCfg') + ' ✓'); }
@@ -779,7 +826,7 @@ const I18N = {
     proxyOn: 'работает на', proxyOff: 'остановлен',
     dohOff: 'отключён политикой (трафик идёт через VeilDNS ✓)', dohOn: 'активен (стандартный)',
     ready: 'Готово к работе.', saved: 'Настройки сохранены',
-    chipWhite: 'В белый', chipAi: 'В AI', chipBlock: 'В блок',
+    chipWhite: 'В белый', chipAi: 'В AI', chipBlock: 'В блок', ruleExists: 'уже в списке',
     warpNoWintun: 'Нет wintun.dll', warpConn: 'Подключён ✓',
     warpConnecting: 'Подключение...', warpWaiting: 'Ожидает запуска', warpOff: 'Отключён',
     wintunMissing: 'wintun.dll не найден — нажмите «Скачать wintun.dll».',
@@ -819,7 +866,7 @@ const I18N = {
     proxyOn: 'listening on', proxyOff: 'stopped',
     dohOff: 'disabled by policy (routed via VeilDNS ✓)', dohOn: 'active (default)',
     ready: 'Ready.', saved: 'Settings saved',
-    chipWhite: 'Whitelist', chipAi: 'AI', chipBlock: 'Block',
+    chipWhite: 'Whitelist', chipAi: 'AI', chipBlock: 'Block', ruleExists: 'already listed',
     warpNoWintun: 'No wintun.dll', warpConn: 'Connected ✓',
     warpConnecting: 'Connecting...', warpWaiting: 'Waiting to start', warpOff: 'Disabled',
     wintunMissing: 'wintun.dll not found — click "Download wintun.dll".',

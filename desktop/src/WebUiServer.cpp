@@ -8,6 +8,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <fstream>
 #include <future>
@@ -51,6 +53,45 @@ std::vector<std::string> splitLines(const std::string& text) {
         if (start < line.size()) out.push_back(line.substr(start));
     }
     return out;
+}
+
+std::string normalizeDomainToken(std::string s) {
+    while (!s.empty() && (s.back() == '\r' || s.back() == ' ' || s.back() == '\t' || s.back() == '.')) s.pop_back();
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t')) ++start;
+    s = s.substr(start);
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return s;
+}
+
+bool removeDomainFromVec(std::vector<std::string>& vec, const std::string& normDom) {
+    const size_t before = vec.size();
+    vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const std::string& item) {
+                  return normalizeDomainToken(item) == normDom;
+              }),
+              vec.end());
+    return vec.size() != before;
+}
+
+size_t countDomainInVec(const std::vector<std::string>& vec, const std::string& normDom) {
+    size_t cnt = 0;
+    for (const auto& item : vec) {
+        if (normalizeDomainToken(item) == normDom) ++cnt;
+    }
+    return cnt;
+}
+
+std::string stringArrayToJson(const std::vector<std::string>& vec) {
+    std::ostringstream oss;
+    oss << "[";
+    for (size_t i = 0; i < vec.size(); ++i) {
+        if (i > 0) oss << ",";
+        oss << "\"" << jsonEscape(vec[i]) << "\"";
+    }
+    oss << "]";
+    return oss.str();
 }
 
 void writeFileText(const std::string& path, const std::string& text) {
@@ -677,14 +718,51 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
         int listType = 0; std::string dom;
         jsonExtractInt(body, "listType", listType);
         jsonExtractString(body, "domain", dom);
-        if (!dom.empty()) {
-            dnsServer_.addQuickRule(listType, dom);
-            if (listType == 0) config_.whitelistDomains.push_back(dom);
-            else if (listType == 1) config_.aiDomains.push_back(dom);
-            else if (listType == 2) config_.customAdBlockRules.push_back(dom);
-            saveConfigToDisk(config_);
+        const std::string normDom = normalizeDomainToken(dom);
+        std::string status = "invalid";
+        if (!normDom.empty() && listType >= 0 && listType <= 2) {
+            auto* target = (listType == 0) ? &config_.whitelistDomains
+                         : (listType == 1) ? &config_.aiDomains
+                                           : &config_.customAdBlockRules;
+            const size_t targetCount = countDomainInVec(*target, normDom);
+            bool removedOther = false;
+            if (listType != 0) removedOther |= removeDomainFromVec(config_.whitelistDomains, normDom);
+            if (listType != 1) removedOther |= removeDomainFromVec(config_.aiDomains, normDom);
+            if (listType != 2) removedOther |= removeDomainFromVec(config_.customAdBlockRules, normDom);
+
+            if (targetCount > 0 && !removedOther) {
+                if (targetCount > 1) {
+                    removeDomainFromVec(*target, normDom);
+                    target->push_back(normDom);
+                    saveConfigToDisk(config_);
+                }
+                status = "exists";
+            } else {
+                if (targetCount > 1) {
+                    removeDomainFromVec(*target, normDom);
+                    target->push_back(normDom);
+                } else if (targetCount == 0) {
+                    target->push_back(normDom);
+                }
+                saveConfigToDisk(config_);
+                if (removedOther) {
+                    reloadCoreRules();
+                    status = "moved";
+                } else {
+                    dnsServer_.addQuickRule(listType, normDom);
+                    status = "added";
+                }
+            }
         }
-        return "{\"ok\":true}";
+        std::ostringstream oss;
+        oss << "{\"ok\":" << (status != "invalid" ? "true" : "false")
+            << ",\"status\":\"" << status << "\""
+            << ",\"listType\":" << listType
+            << ",\"whitelistDomains\":" << stringArrayToJson(config_.whitelistDomains)
+            << ",\"aiDomains\":" << stringArrayToJson(config_.aiDomains)
+            << ",\"customAdBlockRules\":" << stringArrayToJson(config_.customAdBlockRules)
+            << "}";
+        return oss.str();
     }
 
     if (path == "/api/warp/status") {
