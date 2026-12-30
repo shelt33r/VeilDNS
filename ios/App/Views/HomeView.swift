@@ -16,6 +16,12 @@ struct HomeView: View {
                     Text("VeilDNS")
                         .font(.system(size: 26, weight: .bold))
                         .foregroundColor(.white)
+                    if let ver = Bundle.main.infoDictionary?["VeilDNSDisplayVersion"] as? String, !ver.isEmpty {
+                        Text(ver)
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundColor(VeilTheme.secondaryText)
+                            .padding(.top, 8)
+                    }
                     Spacer()
                     Text(String(format: "%.1f MB", Double(controller.stats.memoryBytes) / (1024.0 * 1024.0)))
                         .font(.system(size: 12, weight: .medium).monospacedDigit())
@@ -52,6 +58,17 @@ struct HomeView: View {
                         Text(s.isRu ? "AppGroup недоступен (cert)" : "AppGroup unavailable (cert)")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundColor(VeilTheme.warningAmber)
+                        if controller.mode == .packetTunnel {
+                            Button(s.isRu ? "Включить системный DoH (Fallback)" : "Use System DoH (Fallback)") {
+                                controller.switchToDnsSettingsFallback()
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(VeilTheme.aiBlue)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(VeilTheme.aiBlue.opacity(0.16))
+                            .cornerRadius(8)
+                        }
                     }
 
                     if !controller.lastErrorText.isEmpty {

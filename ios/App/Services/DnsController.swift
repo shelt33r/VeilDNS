@@ -81,23 +81,42 @@ final class DnsController: ObservableObject {
            let session = tunnelManager?.connection as? NETunnelProviderSession,
            session.status == .connected {
             let msg = Data("telemetry".utf8)
-            try? session.sendProviderMessage(msg) { [weak self] respData in
-                guard let self, let respData else { return }
-                struct TelemetryPayload: Codable {
-                    let stats: VeilStats
-                    let logs: [VeilLogEntry]
-                    let diag: String
-                }
-                guard let payload = try? JSONDecoder().decode(TelemetryPayload.self, from: respData) else { return }
-                Task { @MainActor [weak self] in
+            do {
+                try session.sendProviderMessage(msg) { [weak self] respData in
                     guard let self else { return }
-                    if self.stats != payload.stats { self.stats = payload.stats }
-                    if includeLogs && self.config.loggingEnabled && self.logs != payload.logs {
-                        self.logs = payload.logs
+                    guard let respData else {
+                        Task { @MainActor [weak self] in
+                            guard let self, !self.appGroupOk else { return }
+                            self.lastErrorText = "ipc_nil (tunnel not responding)"
+                        }
+                        return
                     }
-                    if !self.appGroupOk && !payload.diag.isEmpty {
-                        self.lastErrorText = payload.diag
+                    struct TelemetryPayload: Codable {
+                        let stats: VeilStats
+                        let logs: [VeilLogEntry]
+                        let diag: String
                     }
+                    guard let payload = try? JSONDecoder().decode(TelemetryPayload.self, from: respData) else {
+                        Task { @MainActor [weak self] in
+                            guard let self, !self.appGroupOk else { return }
+                            self.lastErrorText = "ipc_decode_err"
+                        }
+                        return
+                    }
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if self.stats != payload.stats { self.stats = payload.stats }
+                        if includeLogs && self.config.loggingEnabled && self.logs != payload.logs {
+                            self.logs = payload.logs
+                        }
+                        if !self.appGroupOk && !payload.diag.isEmpty {
+                            self.lastErrorText = payload.diag
+                        }
+                    }
+                }
+            } catch {
+                if !appGroupOk {
+                    lastErrorText = "ipc_throw: \(error.localizedDescription)"
                 }
             }
             return
@@ -390,6 +409,19 @@ final class DnsController: ObservableObject {
         } catch {
             lastErrorText = error.localizedDescription
             // Automatic fallback only when PacketTunnel configuration itself is unavailable (e.g. sideloading).
+            await startDnsSettingsFallback()
+        }
+    }
+
+    func switchToDnsSettingsFallback() {
+        guard !isTransitioning else { return }
+        Task {
+            isTransitioning = true
+            defer { isTransitioning = false }
+            if let manager = tunnelManager {
+                manager.connection.stopVPNTunnel()
+                await waitUntilDisconnected(manager)
+            }
             await startDnsSettingsFallback()
         }
     }
