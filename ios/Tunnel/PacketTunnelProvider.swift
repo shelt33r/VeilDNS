@@ -161,38 +161,50 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func receiveWarpLoop(handle: VeilWarpHandle, conn: NWConnection, assignedIpv4: String) {
-        guard isRunning, warpHandle == handle else { return }
+        warpLock.lock()
+        let active = isRunning && warpHandle == handle
+        warpLock.unlock()
+        guard active else { return }
         conn.receiveMessage { [weak self] data, _, _, err in
             guard let self = self, self.isRunning, err == nil else { return }
             if let data = data, !data.isEmpty {
-                if veildns_warp_is_established(handle) == 0 && data.count >= 92 {
-                    let ok = data.withUnsafeBytes { raw in
-                        veildns_warp_process_handshake_resp(
-                            handle,
-                            raw.bindMemory(to: UInt8.self).baseAddress,
-                            data.count
-                        )
+                var handshakeOk = false
+                var decryptedOut: Data?
+                self.warpLock.lock()
+                if self.warpHandle == handle {
+                    if veildns_warp_is_established(handle) == 0 && data.count >= 92 {
+                        let ok = data.withUnsafeBytes { raw in
+                            veildns_warp_process_handshake_resp(
+                                handle,
+                                raw.bindMemory(to: UInt8.self).baseAddress,
+                                data.count
+                            )
+                        }
+                        handshakeOk = (ok == 1)
+                    } else if veildns_warp_is_established(handle) == 1 {
+                        var ipOut = [UInt8](repeating: 0, count: 2048)
+                        let decoded = data.withUnsafeBytes { raw in
+                            veildns_warp_decrypt_transport(
+                                handle,
+                                raw.bindMemory(to: UInt8.self).baseAddress,
+                                data.count,
+                                &ipOut,
+                                ipOut.count
+                            )
+                        }
+                        if decoded > 0 {
+                            decryptedOut = Data(ipOut.prefix(Int(decoded)))
+                        }
                     }
-                    if ok == 1 {
-                        self.applyWarpNetworkSettings(assignedIpv4: assignedIpv4)
-                        self.startWarpKeepalive(handle: handle, conn: conn)
-                    }
-                } else if veildns_warp_is_established(handle) == 1 {
-                    var ipOut = [UInt8](repeating: 0, count: 2048)
-                    let decoded = data.withUnsafeBytes { raw in
-                        veildns_warp_decrypt_transport(
-                            handle,
-                            raw.bindMemory(to: UInt8.self).baseAddress,
-                            data.count,
-                            &ipOut,
-                            ipOut.count
-                        )
-                    }
-                    if decoded > 0 {
-                        let outData = Data(ipOut.prefix(Int(decoded)))
-                        let proto: NSNumber = ((outData[0] >> 4) == 6) ? NSNumber(value: AF_INET6) : NSNumber(value: AF_INET)
-                        self.packetFlow.writePackets([outData], withProtocols: [proto])
-                    }
+                }
+                self.warpLock.unlock()
+
+                if handshakeOk {
+                    self.applyWarpNetworkSettings(assignedIpv4: assignedIpv4)
+                    self.startWarpKeepalive(handle: handle, conn: conn)
+                } else if let outData = decryptedOut {
+                    let proto: NSNumber = ((outData[0] >> 4) == 6) ? NSNumber(value: AF_INET6) : NSNumber(value: AF_INET)
+                    self.packetFlow.writePackets([outData], withProtocols: [proto])
                 }
             }
             self.receiveWarpLoop(handle: handle, conn: conn, assignedIpv4: assignedIpv4)
@@ -229,11 +241,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let timer = DispatchSource.makeTimerSource(queue: warpQueue)
         timer.schedule(deadline: .now() + 25, repeating: 25)
         timer.setEventHandler { [weak self] in
-            guard let self = self, self.isRunning, self.warpHandle == handle else { return }
+            guard let self = self, self.isRunning else { return }
             var ka = [UInt8](repeating: 0, count: 64)
-            let n = veildns_warp_build_keepalive(handle, &ka, ka.count)
-            if n > 0 {
-                conn.send(content: Data(ka.prefix(n)), completion: .idempotent)
+            var kaLen = 0
+            self.warpLock.lock()
+            if self.warpHandle == handle {
+                kaLen = veildns_warp_build_keepalive(handle, &ka, ka.count)
+            }
+            self.warpLock.unlock()
+            if kaLen > 0 {
+                conn.send(content: Data(ka.prefix(kaLen)), completion: .idempotent)
             }
         }
         timer.resume()
@@ -320,22 +337,27 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     Task { [weak self] in
                         await self?.forwardAndWrite(packet: packet, protocolNumber: proto, useAi: useAi)
                     }
-                } else if let warp = self.warpHandle,
-                          let conn = self.warpConnection,
-                          veildns_warp_is_established(warp) == 1,
-                          packet.count >= 20,
-                          (packet[0] >> 4) == 4 {
+                } else if packet.count >= 20, (packet[0] >> 4) == 4 {
                     var wgOut = [UInt8](repeating: 0, count: 2048)
-                    let wgLen = packet.withUnsafeBytes { raw in
-                        veildns_warp_encrypt_transport(
-                            warp,
-                            raw.bindMemory(to: UInt8.self).baseAddress,
-                            packet.count,
-                            &wgOut,
-                            wgOut.count
-                        )
+                    var wgLen = 0
+                    var activeConn: NWConnection?
+                    self.warpLock.lock()
+                    if let warp = self.warpHandle,
+                       let conn = self.warpConnection,
+                       veildns_warp_is_established(warp) == 1 {
+                        wgLen = packet.withUnsafeBytes { raw in
+                            veildns_warp_encrypt_transport(
+                                warp,
+                                raw.bindMemory(to: UInt8.self).baseAddress,
+                                packet.count,
+                                &wgOut,
+                                wgOut.count
+                            )
+                        }
+                        activeConn = conn
                     }
-                    if wgLen > 0 {
+                    self.warpLock.unlock()
+                    if wgLen > 0, let conn = activeConn {
                         conn.send(content: Data(wgOut.prefix(wgLen)), completion: .idempotent)
                     }
                 }
@@ -358,7 +380,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         let dnsQuery = packet.subdata(in: dnsOffset..<packet.count)
         let warpOnly = config.warpEnabled && config.warpRoutingMode == "warp_only"
-        let upstream = (useAi && !warpOnly) ? config.activeAiUpstream() : config.activeDefaultUpstream()
+        var upstream = (useAi && !warpOnly) ? config.activeAiUpstream() : config.activeDefaultUpstream()
+        // Never blackhole non-AI DNS when default upstream is set to System inside PacketTunnel.
+        if upstream.protocolType == .system {
+            upstream = VeilDefaults.defaultUpstreams.first(where: { $0.protocolType != .system })
+                ?? config.activeAiUpstream()
+        }
         guard let dnsResp = await DohDotTransport.shared.forward(
             dnsQuery: dnsQuery,
             upstream: upstream,

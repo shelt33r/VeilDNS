@@ -77,7 +77,8 @@ enum WarpClient {
         }
 
         let addrs = (cfg["interface"] as? [String: Any])?["addresses"] as? [String: Any]
-        let v4 = (addrs?["v4"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "172.16.0.2"
+        let rawV4 = (addrs?["v4"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "172.16.0.2"
+        let v4 = rawV4.split(separator: "/").first.map(String.init) ?? "172.16.0.2"
         let v6 = (addrs?["v6"] as? String) ?? ""
 
         return WarpCredentials(

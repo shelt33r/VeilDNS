@@ -11,6 +11,9 @@ struct PortCheckResult: Identifiable {
 final class DohDotTransport {
     static let shared = DohDotTransport()
     private let session: URLSession
+    private let dohQueue = DispatchQueue(label: "dev.shelt33r.veildns.doh", qos: .userInitiated)
+    private let dotQueue = DispatchQueue(label: "dev.shelt33r.veildns.dot", qos: .userInitiated)
+    private let probeQueue = DispatchQueue(label: "dev.shelt33r.veildns.probe", qos: .utility)
     private init() {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.urlCache = nil
@@ -82,9 +85,10 @@ final class DohDotTransport {
                 sec_protocol_options_set_tls_server_name(tlsOptions.securityProtocolOptions, sniHost)
                 sec_protocol_options_add_tls_application_protocol(tlsOptions.securityProtocolOptions, "http/1.1")
                 let params = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+                let directTimeout = allowUrlSessionFallback ? min(timeout, 2.0) : timeout
                 let directResult: Data? = await withCheckedContinuation { continuation in
                     let conn = NWConnection(host: NWEndpoint.Host(upstream.bootstrapIp), port: port, using: params)
-                    let queue = DispatchQueue(label: "dev.shelt33r.veildns.doh")
+                    let queue = self.dohQueue
                     var resumed = false
                     var recvBuf = Data()
                     let finish: (Data?) -> Void = { data in
@@ -144,7 +148,7 @@ final class DohDotTransport {
                         }
                     }
                     conn.start(queue: queue)
-                    queue.asyncAfter(deadline: .now() + timeout) { finish(nil) }
+                    queue.asyncAfter(deadline: .now() + directTimeout) { finish(nil) }
                 }
                 if let directResult = directResult {
                     return directResult
@@ -186,7 +190,7 @@ final class DohDotTransport {
 
         return await withCheckedContinuation { continuation in
             let conn = NWConnection(host: NWEndpoint.Host(connectHost), port: port, using: params)
-            let queue = DispatchQueue(label: "dev.shelt33r.veildns.dot")
+            let queue = self.dotQueue
             var resumed = false
             var recvBuf = Data()
             let finish: (Data?) -> Void = { data in
@@ -279,7 +283,7 @@ final class DohDotTransport {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { return false }
         return await withCheckedContinuation { continuation in
             let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
-            let queue = DispatchQueue(label: "dev.shelt33r.veildns.probe")
+            let queue = self.probeQueue
             var resumed = false
             let finish: (Bool) -> Void = { ok in
                 guard !resumed else { return }

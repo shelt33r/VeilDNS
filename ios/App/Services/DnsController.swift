@@ -11,6 +11,7 @@ enum DnsEngineMode: String {
 final class DnsController: ObservableObject {
     @Published var config: VeilConfig
     @Published var isActive: Bool = false
+    @Published var isTransitioning: Bool = false
     @Published var mode: DnsEngineMode = .packetTunnel
     @Published var stats: VeilStats = VeilStats()
     @Published var logs: [VeilLogEntry] = []
@@ -32,9 +33,15 @@ final class DnsController: ObservableObject {
             forName: .NEVPNStatusDidChange,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] notif in
+            let status = (notif.object as? NEVPNConnection)?.status
             Task { @MainActor [weak self] in
-                await self?.refreshManagerState()
+                guard let self else { return }
+                if let status {
+                    self.applyVpnStatus(status)
+                } else {
+                    await self.refreshManagerState()
+                }
             }
         }
         Task { await refreshManagerState() }
@@ -167,22 +174,30 @@ final class DnsController: ObservableObject {
         let targets = VeilDefaults.aiUpstreams + [cfg.customAiUpstream] +
             VeilDefaults.defaultUpstreams.filter { $0.protocolType != .system }
         var results: [String: Int] = [:]
-        await withTaskGroup(of: (String, Int).self) { group in
-            for upstream in targets {
-                group.addTask {
-                    let ms = await DohDotTransport.shared.pingServer(
-                        upstream,
-                        tlsFragmentEnabled: cfg.tlsFragmentEnabled,
-                        tlsFragmentSize: cfg.tlsFragmentSize
-                    )
-                    return (upstream.id, ms ?? -1)
+        // Limit concurrent cold TLS handshakes to 6 to avoid starving sockets on iOS.
+        let batchSize = 6
+        var offset = 0
+        while offset < targets.count {
+            let end = min(offset + batchSize, targets.count)
+            let batch = Array(targets[offset..<end])
+            await withTaskGroup(of: (String, Int).self) { group in
+                for upstream in batch {
+                    group.addTask {
+                        let ms = await DohDotTransport.shared.pingServer(
+                            upstream,
+                            tlsFragmentEnabled: cfg.tlsFragmentEnabled,
+                            tlsFragmentSize: cfg.tlsFragmentSize
+                        )
+                        return (upstream.id, ms ?? -1)
+                    }
+                }
+                for await (id, ms) in group {
+                    results[id] = ms
                 }
             }
-            for await (id, ms) in group {
-                results[id] = ms
-            }
+            serverLatencies = results
+            offset = end
         }
-        serverLatencies = results
     }
 
     func addQuickRule(listType: Int, domain: String) {
@@ -204,7 +219,10 @@ final class DnsController: ObservableObject {
     }
 
     func toggleConnection() {
+        guard !isTransitioning else { return }
         Task {
+            isTransitioning = true
+            defer { isTransitioning = false }
             if isActive {
                 await stop()
             } else {
@@ -213,12 +231,36 @@ final class DnsController: ObservableObject {
         }
     }
 
+    private func applyVpnStatus(_ status: NEVPNStatus) {
+        switch status {
+        case .connected, .connecting, .reasserting:
+            isActive = true
+        case .disconnected, .invalid:
+            isActive = false
+        case .disconnecting:
+            isActive = false
+        @unknown default:
+            break
+        }
+    }
+
+    private func waitUntilDisconnected(_ manager: NETunnelProviderManager, maxSeconds: Double = 3.0) async {
+        let deadline = Date().addingTimeInterval(maxSeconds)
+        while Date() < deadline {
+            let st = manager.connection.status
+            if st == .disconnected || st == .invalid {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
     private func refreshManagerState() async {
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
             if let existing = managers.first {
                 tunnelManager = existing
-                isActive = (existing.connection.status == .connected || existing.connection.status == .connecting)
+                applyVpnStatus(existing.connection.status)
                 mode = .packetTunnel
             }
         } catch {
@@ -229,24 +271,46 @@ final class DnsController: ObservableObject {
     private func start() async {
         store.saveConfig(config)
         do {
-            let managers = try await NETunnelProviderManager.loadAllFromPreferences()
-            let manager = managers.first ?? NETunnelProviderManager()
-            let proto = NETunnelProviderProtocol()
-            proto.providerBundleIdentifier = "dev.shelt33r.veildns.tunnel"
-            proto.serverAddress = VeilDefaults.tunnelDnsIp
-            manager.protocolConfiguration = proto
-            manager.localizedDescription = "VeilDNS"
-            manager.isEnabled = true
+            let manager: NETunnelProviderManager
+            if let existing = tunnelManager {
+                manager = existing
+            } else {
+                let managers = try await NETunnelProviderManager.loadAllFromPreferences()
+                manager = managers.first ?? NETunnelProviderManager()
+                tunnelManager = manager
+            }
 
-            try await manager.saveToPreferences()
-            try await manager.loadFromPreferences()
+            if manager.connection.status == .disconnecting {
+                await waitUntilDisconnected(manager)
+            }
+            if manager.connection.status == .connected || manager.connection.status == .connecting {
+                mode = .packetTunnel
+                isActive = true
+                return
+            }
+
+            let existingProto = manager.protocolConfiguration as? NETunnelProviderProtocol
+            let needsSave = existingProto?.providerBundleIdentifier != "dev.shelt33r.veildns.tunnel" ||
+                existingProto?.serverAddress != VeilDefaults.tunnelDnsIp ||
+                !manager.isEnabled
+
+            if needsSave {
+                let proto = NETunnelProviderProtocol()
+                proto.providerBundleIdentifier = "dev.shelt33r.veildns.tunnel"
+                proto.serverAddress = VeilDefaults.tunnelDnsIp
+                manager.protocolConfiguration = proto
+                manager.localizedDescription = "VeilDNS"
+                manager.isEnabled = true
+                try await manager.saveToPreferences()
+                try await manager.loadFromPreferences()
+            }
+
             try manager.connection.startVPNTunnel()
-
             tunnelManager = manager
             mode = .packetTunnel
             isActive = true
         } catch {
-            // Automatic fallback for sideloaded builds without PacketTunnel entitlement
+            // Automatic fallback only when PacketTunnel configuration itself is unavailable (e.g. sideloading).
             await startDnsSettingsFallback()
         }
     }
@@ -276,7 +340,10 @@ final class DnsController: ObservableObject {
 
     private func stop() async {
         if mode == .packetTunnel {
-            tunnelManager?.connection.stopVPNTunnel()
+            if let manager = tunnelManager {
+                manager.connection.stopVPNTunnel()
+                await waitUntilDisconnected(manager)
+            }
         } else {
             let manager = NEDNSSettingsManager.shared()
             try? await manager.removeFromPreferences()
