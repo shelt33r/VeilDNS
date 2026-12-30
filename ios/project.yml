@@ -32,8 +32,6 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "16.0"
-    info:
-      path: App/Info.plist
     entitlements:
       path: App/VeilDNS.entitlements
     sources:
@@ -52,6 +50,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         VEILDNS_DISPLAY_VERSION: "1.0.0-local"
         INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
         CODE_SIGN_ENTITLEMENTS: App/VeilDNS.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: Shared/VeilDNS-Bridging-Header.h
         HEADER_SEARCH_PATHS:
@@ -76,8 +75,6 @@ targets:
     type: app-extension
     platform: iOS
     deploymentTarget: "16.0"
-    info:
-      path: Tunnel/Info.plist
     entitlements:
       path: Tunnel/VeilDNSTunnel.entitlements
     sources:
@@ -95,6 +92,7 @@ targets:
         MARKETING_VERSION: "1.0.0"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Tunnel/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
         CODE_SIGN_ENTITLEMENTS: Tunnel/VeilDNSTunnel.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: Shared/VeilDNS-Bridging-Header.h
         APPLICATION_EXTENSION_API_ONLY: "YES"

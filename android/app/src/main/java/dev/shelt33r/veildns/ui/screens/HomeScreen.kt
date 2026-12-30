@@ -355,7 +355,7 @@ fun HomeScreen(
                                 scope.launch {
                                     diagOut = "..."
                                     val d = repository.runDiagnostics()
-                                    diagOut = if (d.ok) "OK (${d.latencyMs} ms)" else d.message
+                                    diagOut = if (d.ok) "OK (${d.latencyMs} ms)" else d.summary
                                 }
                             }
                             .padding(horizontal = 10.dp, vertical = 5.dp)
