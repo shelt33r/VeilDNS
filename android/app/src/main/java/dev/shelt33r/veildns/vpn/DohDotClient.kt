@@ -124,7 +124,8 @@ object DohDotClient {
 
             val statusAndHeaders = headerBytes.toString(Charsets.US_ASCII.name())
             val firstLine = statusAndHeaders.lineSequence().firstOrNull() ?: return null
-            if (!firstLine.contains(" 200 ")) return null
+            val statusParts = firstLine.trim().split(Regex("\\s+"), limit = 3)
+            if (statusParts.size < 2 || !statusParts[0].startsWith("HTTP/") || statusParts[1] != "200") return null
 
             val contentLength = statusAndHeaders.lineSequence()
                 .firstOrNull { it.startsWith("content-length:", ignoreCase = true) }

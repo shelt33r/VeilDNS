@@ -22,10 +22,16 @@ final class DohDotTransport {
                  upstream: DnsUpstream,
                  tlsFragmentEnabled: Bool,
                  tlsFragmentSize: Int,
-                 timeout: TimeInterval = 4.5) async -> Data? {
+                 timeout: TimeInterval = 4.5,
+                 allowUrlSessionFallback: Bool = false) async -> Data? {
         switch upstream.protocolType {
         case .doh:
-            return await forwardDoh(dnsQuery: dnsQuery, upstream: upstream, timeout: timeout)
+            return await forwardDoh(
+                dnsQuery: dnsQuery,
+                upstream: upstream,
+                timeout: timeout,
+                allowUrlSessionFallback: allowUrlSessionFallback
+            )
         case .dot:
             return await forwardDot(dnsQuery: dnsQuery, upstream: upstream, timeout: timeout)
         case .system:
@@ -33,7 +39,37 @@ final class DohDotTransport {
         }
     }
 
-    private func forwardDoh(dnsQuery: Data, upstream: DnsUpstream, timeout: TimeInterval = 4.5) async -> Data? {
+    private static func isHttp200(_ hdrStr: String) -> Bool {
+        let firstLine = hdrStr.split(whereSeparator: { $0 == "\r" || $0 == "\n" }).first ?? Substring(hdrStr)
+        let parts = firstLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+        return parts.count >= 2 && parts[0].hasPrefix("HTTP/") && parts[1] == "200"
+    }
+
+    private static func decodeChunked(_ body: Data) -> Data? {
+        let crlf = Data("\r\n".utf8)
+        var out = Data()
+        var pos = body.startIndex
+        while pos < body.endIndex {
+            guard let lineEnd = body[pos...].range(of: crlf) else { return nil }
+            let sizeStr = String(data: body[pos..<lineEnd.lowerBound], encoding: .ascii)?
+                .split(separator: ";").first?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard let chunkSize = Int(sizeStr, radix: 16) else { return nil }
+            if chunkSize == 0 { return out.count >= 12 ? out : nil }
+            let dataStart = lineEnd.upperBound
+            guard dataStart + chunkSize <= body.endIndex else { return nil }
+            out.append(body[dataStart..<(dataStart + chunkSize)])
+            pos = dataStart + chunkSize
+            if pos + 2 <= body.endIndex, body[pos..<(pos + 2)] == crlf {
+                pos += 2
+            }
+        }
+        return nil
+    }
+
+    private func forwardDoh(dnsQuery: Data,
+                            upstream: DnsUpstream,
+                            timeout: TimeInterval = 4.5,
+                            allowUrlSessionFallback: Bool = false) async -> Data? {
         guard let url = URL(string: upstream.endpoint), let sniHost = url.host, !sniHost.isEmpty else { return nil }
         let path = url.path.isEmpty ? "/dns-query" : (url.query.map { "\(url.path)?\($0)" } ?? url.path)
 
@@ -44,8 +80,9 @@ final class DohDotTransport {
             if let port = NWEndpoint.Port(rawValue: portVal) {
                 let tlsOptions = NWProtocolTLS.Options()
                 sec_protocol_options_set_tls_server_name(tlsOptions.securityProtocolOptions, sniHost)
+                sec_protocol_options_add_tls_application_protocol(tlsOptions.securityProtocolOptions, "http/1.1")
                 let params = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
-                return await withCheckedContinuation { continuation in
+                let directResult: Data? = await withCheckedContinuation { continuation in
                     let conn = NWConnection(host: NWEndpoint.Host(upstream.bootstrapIp), port: port, using: params)
                     let queue = DispatchQueue(label: "dev.shelt33r.veildns.doh")
                     var resumed = false
@@ -64,19 +101,22 @@ final class DohDotTransport {
                             if let data = data, !data.isEmpty { recvBuf.append(data) }
                             if let range = recvBuf.range(of: sep) {
                                 let hdrStr = String(data: recvBuf[..<range.lowerBound], encoding: .ascii) ?? ""
-                                if hdrStr.contains(" 200 ") {
-                                    let body = recvBuf[range.upperBound...]
+                                if Self.isHttp200(hdrStr) {
+                                    let body = Data(recvBuf[range.upperBound...])
                                     let hdrLower = hdrStr.lowercased()
-                                    if hdrLower.contains("content-length:") {
-                                        if let clRange = hdrLower.range(of: "content-length:") {
-                                            let tail = hdrLower[clRange.upperBound...].split(separator: "\r").first?.trimmingCharacters(in: .whitespaces) ?? ""
-                                            if let cl = Int(tail), body.count >= cl {
-                                                finish(Data(body.prefix(cl)))
-                                                return
-                                            }
+                                    if let clRange = hdrLower.range(of: "content-length:") {
+                                        let tail = hdrLower[clRange.upperBound...].split(whereSeparator: { $0 == "\r" || $0 == "\n" }).first?.trimmingCharacters(in: .whitespaces) ?? ""
+                                        if let cl = Int(tail), body.count >= cl {
+                                            finish(Data(body.prefix(cl)))
+                                            return
+                                        }
+                                    } else if hdrLower.contains("transfer-encoding:") && hdrLower.contains("chunked") {
+                                        if let decoded = Self.decodeChunked(body) {
+                                            finish(decoded)
+                                            return
                                         }
                                     } else if isComplete && body.count >= 12 {
-                                        finish(Data(body))
+                                        finish(body)
                                         return
                                     }
                                 } else {
@@ -105,6 +145,12 @@ final class DohDotTransport {
                     }
                     conn.start(queue: queue)
                     queue.asyncAfter(deadline: .now() + timeout) { finish(nil) }
+                }
+                if let directResult = directResult {
+                    return directResult
+                }
+                if !allowUrlSessionFallback {
+                    return nil
                 }
             }
         }
@@ -223,7 +269,8 @@ final class DohDotTransport {
             upstream: upstream,
             tlsFragmentEnabled: tlsFragmentEnabled,
             tlsFragmentSize: tlsFragmentSize,
-            timeout: 3.0
+            timeout: 5.0,
+            allowUrlSessionFallback: true
         ), resp.count >= 12 else { return nil }
         return max(1, Int(Date().timeIntervalSince(start) * 1000))
     }

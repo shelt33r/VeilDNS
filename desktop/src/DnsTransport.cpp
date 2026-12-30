@@ -429,7 +429,15 @@ bool DnsTransport::forward(const uint8_t* dnsQuery,
     size_t sep = sv.find("\r\n\r\n");
     if (sep == std::string_view::npos) return false;
     std::string_view hdrView = sv.substr(0, sep);
-    if (hdrView.find(" 200 ") == std::string_view::npos) return false;
+    const size_t firstLineEnd = hdrView.find("\r\n");
+    const std::string_view statusLine = (firstLineEnd == std::string_view::npos)
+        ? hdrView : hdrView.substr(0, firstLineEnd);
+    const size_t sp1 = statusLine.find(' ');
+    if (sp1 == std::string_view::npos || statusLine.substr(0, 5) != "HTTP/") return false;
+    const size_t codeStart = statusLine.find_first_not_of(' ', sp1);
+    if (codeStart == std::string_view::npos || statusLine.substr(codeStart, 3) != "200") return false;
+    const size_t codeEnd = codeStart + 3;
+    if (codeEnd < statusLine.size() && statusLine[codeEnd] != ' ') return false;
 
     size_t bodyStart = sep + 4;
     if (bodyStart >= httpResp.size()) return false;
