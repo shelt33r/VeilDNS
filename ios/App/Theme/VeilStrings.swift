@@ -72,4 +72,10 @@ struct VeilStrings {
     var warpKeysRegenerated: String { isRu ? "Ключи WARP обновлены" : "WARP keys regenerated" }
     var aiUpdatedLabel: String { isRu ? "Обновлено" : "Last updated" }
     var aiNeverUpdated: String { isRu ? "Ещё не обновлялось" : "Not updated yet" }
+    var fallbackModeBadge: String { isRu ? "Ограниченный режим (Fallback)" : "Fallback Mode (Limited)" }
+    var fallbackModeHint: String {
+        isRu
+            ? "Работа через NEDNSSettingsManager без PacketTunnel: нарезка TLS (Anti-DPI) и WireGuard доступны только при сборке с entitlement PacketTunnel."
+            : "Running via NEDNSSettingsManager without PacketTunnel: TLS fragmentation (Anti-DPI) and WireGuard require a build with the PacketTunnel entitlement."
+    }
 }

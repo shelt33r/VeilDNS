@@ -77,6 +77,16 @@ struct VeilLogEntry: Codable, Identifiable, Equatable {
     }
 }
 
+struct CustomWireGuardConfig: Codable, Equatable {
+    var privateKey: String = ""
+    var address: String = ""
+    var publicKey: String = ""
+    var presharedKey: String = ""
+    var endpoint: String = ""
+    var allowedIps: String = "0.0.0.0/0"
+    var mtu: Int = 1280
+}
+
 struct VeilConfig: Codable, Equatable {
     var version: Int = 2
     var language: String = "ru"
@@ -89,6 +99,8 @@ struct VeilConfig: Codable, Equatable {
     var loggingEnabled: Bool = true
     var warpEnabled: Bool = false
     var warpRoutingMode: String = "split"
+    var wgProvider: String? = "warp"
+    var customWireGuard: CustomWireGuardConfig? = nil
     var aiUpstreamId: String = "magicdns"
     var customAiUpstream: DnsUpstream = DnsUpstream(
         id: "custom_ai",

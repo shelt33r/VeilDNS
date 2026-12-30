@@ -4,6 +4,7 @@
 #include "DnsCore/RadixFilter.hpp"
 #include "DnsCore/SplitRouter.hpp"
 #include "DnsCore/TlsFragmenter.hpp"
+#include "DnsCore/WarpSession.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -228,24 +229,229 @@ void testAdBlockAndWhitelist() {
 }
 
 void testTlsClientHelloFragmentation() {
-    uint8_t clientHello[14] = {
-        0x16, 0x03, 0x01, 0x00, 0x09,
-        0x01, 0x00, 0x00, 0x05, 0x03, 0x03, 0xAA, 0xBB, 0xCC
+    uint8_t clientHello[48] = {
+        0x16, 0x03, 0x01, 0x00, 0x2B,
+        0x01, 0x00, 0x00, 0x27, 0x03, 0x03
     };
+    for (size_t i = 11; i < sizeof(clientHello); ++i) {
+        clientHello[i] = static_cast<uint8_t>(i);
+    }
     CHECK(veildns::isTlsClientHello(clientHello, sizeof(clientHello)));
 
     veildns::FragmentChunk chunks[16];
-    const size_t n = veildns::computeClientHelloChunks(clientHello, sizeof(clientHello), 3, chunks, 16);
-    CHECK(n == 5); // 3 + 3 + 3 + 3 + 2
-    CHECK(chunks[0].offset == 0 && chunks[0].length == 3);
-    CHECK(chunks[1].offset == 3 && chunks[1].length == 3);
-    CHECK(chunks[4].offset == 12 && chunks[4].length == 2);
+    const size_t n = veildns::computeClientHelloChunks(clientHello, sizeof(clientHello), 3, chunks, 16, 12345ULL);
+    // 1 first chunk (1-2B) + 2..3 middle chunks (2-5B) + 1 remainder chunk
+    CHECK(n >= 4 && n <= 5);
+    CHECK(chunks[0].offset == 0);
+    CHECK(chunks[0].length >= 1 && chunks[0].length <= 2);
+    CHECK(chunks[0].delayMs >= 1 && chunks[0].delayMs <= 3);
 
-    // Non-ClientHello TLS Application Data (0x17) -> single chunk
+    size_t covered = chunks[0].length;
+    for (size_t i = 1; i + 1 < n; ++i) {
+        CHECK(chunks[i].offset == covered);
+        CHECK(chunks[i].length >= 2 && chunks[i].length <= 5);
+        CHECK(chunks[i].delayMs >= 1 && chunks[i].delayMs <= 3);
+        covered += chunks[i].length;
+    }
+    CHECK(chunks[n - 1].offset == covered);
+    CHECK(covered + chunks[n - 1].length == sizeof(clientHello));
+    CHECK(chunks[n - 1].delayMs == 0);
+
+    // Non-ClientHello TLS Application Data (0x17) -> single chunk, no delay
     uint8_t appData[10] = { 0x17, 0x03, 0x03, 0x00, 0x05, 1, 2, 3, 4, 5 };
     CHECK(!veildns::isTlsClientHello(appData, sizeof(appData)));
-    CHECK(veildns::computeClientHelloChunks(appData, sizeof(appData), 3, chunks, 16) == 1);
-    CHECK(chunks[0].offset == 0 && chunks[0].length == sizeof(appData));
+    CHECK(veildns::computeClientHelloChunks(appData, sizeof(appData), 3, chunks, 16, 12345ULL) == 1);
+    CHECK(chunks[0].offset == 0 && chunks[0].length == sizeof(appData) && chunks[0].delayMs == 0);
+}
+
+size_t buildDnsQueryWithEcs(uint8_t* buf, const char* domain, uint16_t family, uint8_t srcPrefix, const uint8_t* ipBytes, size_t ipLen) {
+    size_t pos = buildDnsQuery(buf, 0x4242, domain, veildns::kDnsTypeA);
+    buf[10] = 0x00; buf[11] = 0x01; // ARCOUNT = 1 (OPT RR)
+    buf[pos++] = 0x00; // Root owner name
+    buf[pos++] = 0x00; buf[pos++] = 41; // TYPE = OPT (41)
+    buf[pos++] = 0x04; buf[pos++] = 0xD0; // UDP payload size 1232
+    buf[pos++] = 0x00; buf[pos++] = 0x00; buf[pos++] = 0x00; buf[pos++] = 0x00; // EXT RCODE/Flags
+
+    const uint16_t ecsOptLen = static_cast<uint16_t>(4 + ipLen);
+    // Keep a second option (cookie code 10, len 4) to verify preservation
+    const uint16_t rdLen = static_cast<uint16_t>((4 + ecsOptLen) + (4 + 4));
+    buf[pos++] = static_cast<uint8_t>((rdLen >> 8) & 0xFFu);
+    buf[pos++] = static_cast<uint8_t>(rdLen & 0xFFu);
+
+    // ECS option (code 8)
+    buf[pos++] = 0x00; buf[pos++] = 0x08;
+    buf[pos++] = static_cast<uint8_t>((ecsOptLen >> 8) & 0xFFu);
+    buf[pos++] = static_cast<uint8_t>(ecsOptLen & 0xFFu);
+    buf[pos++] = static_cast<uint8_t>((family >> 8) & 0xFFu);
+    buf[pos++] = static_cast<uint8_t>(family & 0xFFu);
+    buf[pos++] = srcPrefix;
+    buf[pos++] = 0x00; // scope prefix
+    if (ipLen > 0 && ipBytes) {
+        std::memcpy(buf + pos, ipBytes, ipLen);
+        pos += ipLen;
+    }
+
+    // Trailing EDNS option (code 10 = Cookie, len 4)
+    buf[pos++] = 0x00; buf[pos++] = 0x0A;
+    buf[pos++] = 0x00; buf[pos++] = 0x04;
+    buf[pos++] = 0xDE; buf[pos++] = 0xAD; buf[pos++] = 0xBE; buf[pos++] = 0xEF;
+    return pos;
+}
+
+size_t buildDnsAResponse(uint8_t* buf, const char* domain, const uint8_t ip4[4], uint32_t ttl = 60) {
+    size_t pos = buildDnsQuery(buf, 0x5151, domain, veildns::kDnsTypeA);
+    buf[2] = 0x81; buf[3] = 0x80; // QR=1, RD=1, RA=1, NOERROR
+    buf[6] = 0x00; buf[7] = 0x01; // ANCOUNT = 1
+    buf[pos++] = 0xC0; buf[pos++] = 0x0C; // ptr to qname
+    buf[pos++] = 0x00; buf[pos++] = 0x01; // TYPE A
+    buf[pos++] = 0x00; buf[pos++] = 0x01; // CLASS IN
+    buf[pos++] = static_cast<uint8_t>((ttl >> 24) & 0xFFu);
+    buf[pos++] = static_cast<uint8_t>((ttl >> 16) & 0xFFu);
+    buf[pos++] = static_cast<uint8_t>((ttl >> 8) & 0xFFu);
+    buf[pos++] = static_cast<uint8_t>(ttl & 0xFFu);
+    buf[pos++] = 0x00; buf[pos++] = 0x04; // RDLENGTH = 4
+    std::memcpy(buf + pos, ip4, 4);
+    pos += 4;
+    return pos;
+}
+
+size_t buildDnsAAAAResponse(uint8_t* buf, const char* domain, const uint8_t ip6[16], uint32_t ttl = 60) {
+    size_t pos = buildDnsQuery(buf, 0x5152, domain, veildns::kDnsTypeAAAA);
+    buf[2] = 0x81; buf[3] = 0x80;
+    buf[6] = 0x00; buf[7] = 0x01;
+    buf[pos++] = 0xC0; buf[pos++] = 0x0C;
+    buf[pos++] = 0x00; buf[pos++] = 28; // TYPE AAAA
+    buf[pos++] = 0x00; buf[pos++] = 0x01;
+    buf[pos++] = static_cast<uint8_t>((ttl >> 24) & 0xFFu);
+    buf[pos++] = static_cast<uint8_t>((ttl >> 16) & 0xFFu);
+    buf[pos++] = static_cast<uint8_t>((ttl >> 8) & 0xFFu);
+    buf[pos++] = static_cast<uint8_t>(ttl & 0xFFu);
+    buf[pos++] = 0x00; buf[pos++] = 16;
+    std::memcpy(buf + pos, ip6, 16);
+    pos += 16;
+    return pos;
+}
+
+void testEdnsClientSubnetStrip() {
+    uint8_t q[512] = {};
+    uint8_t out[512] = {};
+    size_t outLen = 0;
+    bool modified = false;
+
+    // IPv4 ECS /24 -> 0.0.0.0/0, cookie preserved
+    const uint8_t v4Subnet[3] = { 203, 0, 113 };
+    size_t qLen = buildDnsQueryWithEcs(q, "api.openai.com", 1, 24, v4Subnet, sizeof(v4Subnet));
+    CHECK(veildns::stripEdnsClientSubnet(q, qLen, out, sizeof(out), outLen, &modified));
+    CHECK(modified);
+    CHECK(outLen == qLen - 3);
+    // Find OPT RDLENGTH at end - 18 (16 bytes of options + 2 bytes rdlen)
+    const size_t optStart = outLen - 16;
+    CHECK(out[optStart - 2] == 0x00 && out[optStart - 1] == 16); // RDLENGTH = 8 (ECS) + 8 (Cookie)
+    CHECK(out[optStart + 0] == 0x00 && out[optStart + 1] == 0x08); // ECS code
+    CHECK(out[optStart + 2] == 0x00 && out[optStart + 3] == 0x04); // ECS optLen = 4
+    CHECK(out[optStart + 4] == 0x00 && out[optStart + 5] == 0x01); // family IPv4
+    CHECK(out[optStart + 6] == 0x00 && out[optStart + 7] == 0x00); // /0 prefix & scope
+    CHECK(out[optStart + 8] == 0x00 && out[optStart + 9] == 0x0A); // Cookie preserved
+    CHECK(out[optStart + 12] == 0xDE && out[optStart + 15] == 0xEF);
+
+    // IPv6 ECS /56 -> ::/0
+    const uint8_t v6Subnet[7] = { 0x20, 0x01, 0x0D, 0xB8, 0x00, 0x01, 0x02 };
+    qLen = buildDnsQueryWithEcs(q, "claude.ai", 2, 56, v6Subnet, sizeof(v6Subnet));
+    CHECK(veildns::stripEdnsClientSubnet(q, qLen, out, sizeof(out), outLen, &modified));
+    CHECK(modified);
+    CHECK(outLen == qLen - 7);
+    const size_t optStart6 = outLen - 16;
+    CHECK(out[optStart6 + 4] == 0x00 && out[optStart6 + 5] == 0x02); // family IPv6
+    CHECK(out[optStart6 + 6] == 0x00 && out[optStart6 + 7] == 0x00); // /0 prefix & scope
+
+    // Already scrubbed -> modified == false
+    uint8_t out2[512] = {};
+    size_t outLen2 = 0;
+    CHECK(veildns::stripEdnsClientSubnet(out, outLen, out2, sizeof(out2), outLen2, &modified));
+    CHECK(!modified);
+    CHECK(outLen2 == outLen);
+
+    // Plain DNS query without OPT RR -> copied verbatim
+    qLen = buildDnsQuery(q, 0x1010, "example.com", veildns::kDnsTypeA);
+    CHECK(veildns::stripEdnsClientSubnet(q, qLen, out, sizeof(out), outLen, &modified));
+    CHECK(!modified);
+    CHECK(outLen == qLen);
+}
+
+void testDnsRebindingProtection() {
+    veildns::SplitRouter router(64);
+    uint8_t query[256] = {};
+    uint8_t resp[256] = {};
+    uint8_t refused[256] = {};
+    size_t refusedLen = 0;
+
+    // External domain returning 127.0.0.1 -> blocked with REFUSED
+    const size_t qLen = buildDnsQuery(query, 0x5151, "evil.example.com", veildns::kDnsTypeA);
+    const uint8_t ipLoopback[4] = { 127, 0, 0, 1 };
+    const size_t rLenLoop = buildDnsAResponse(resp, "evil.example.com", ipLoopback);
+    CHECK(router.checkAndBlockRebinding("evil.example.com", 1, query, qLen, resp, rLenLoop, 100,
+                                        refused, sizeof(refused), refusedLen));
+    CHECK(refusedLen >= 12);
+    CHECK((refused[3] & 0x0Fu) == 5u); // RCODE = REFUSED
+    CHECK(router.getStats().rebindBlocked == 1);
+
+    // RFC1918 IPv4 addresses
+    const uint8_t ip10[4] = { 10, 0, 0, 5 };
+    const uint8_t ip172[4] = { 172, 16, 1, 2 };
+    const uint8_t ip192[4] = { 192, 168, 1, 1 };
+    const uint8_t ipPub[4] = { 1, 1, 1, 1 };
+    CHECK(veildns::responseContainsPrivateIp(resp, buildDnsAResponse(resp, "a.example.com", ip10)));
+    CHECK(veildns::responseContainsPrivateIp(resp, buildDnsAResponse(resp, "b.example.com", ip172)));
+    CHECK(veildns::responseContainsPrivateIp(resp, buildDnsAResponse(resp, "c.example.com", ip192)));
+    CHECK(!veildns::responseContainsPrivateIp(resp, buildDnsAResponse(resp, "d.example.com", ipPub)));
+
+    // IPv6 ::1 and fc00::/7
+    uint8_t ip6Loop[16] = {};
+    ip6Loop[15] = 1;
+    uint8_t ip6Ula[16] = { 0xFD, 0x12, 0x34 };
+    uint8_t ip6Pub[16] = { 0x26, 0x06, 0x47, 0x00 };
+    CHECK(veildns::responseContainsPrivateIp(resp, buildDnsAAAAResponse(resp, "e.example.com", ip6Loop)));
+    CHECK(veildns::responseContainsPrivateIp(resp, buildDnsAAAAResponse(resp, "f.example.com", ip6Ula)));
+    CHECK(!veildns::responseContainsPrivateIp(resp, buildDnsAAAAResponse(resp, "g.example.com", ip6Pub)));
+
+    // Local domain (.local) and whitelisted domain must NOT be blocked
+    CHECK(!router.checkAndBlockRebinding("printer.local", 1, query, qLen, resp,
+                                         buildDnsAResponse(resp, "printer.local", ip192), 101,
+                                         refused, sizeof(refused), refusedLen));
+    router.addWhitelistDomain("intranet.example.com");
+    CHECK(!router.checkAndBlockRebinding("intranet.example.com", 1, query, qLen, resp,
+                                         buildDnsAResponse(resp, "intranet.example.com", ip10), 102,
+                                         refused, sizeof(refused), refusedLen));
+
+    // Verify log ring recorded BlockRebind
+    veildns::LogEntry logs[4] = {};
+    CHECK(router.getRecentLogs(logs, 4) >= 1);
+    CHECK(logs[0].action == veildns::RouteAction::BlockRebind);
+}
+
+void testMalformedPacketEdgeCases() {
+    veildns::DnsQueryInfo info;
+    // Compression pointer loop
+    uint8_t loopDns[20] = { 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0,0,0,0,0,0, 0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01 };
+    CHECK(!veildns::parseDnsMessage(loopDns, sizeof(loopDns), info));
+
+    // Truncated OPT RR in stripEdnsClientSubnet must copy safely unchanged
+    uint8_t truncOpt[32] = {};
+    size_t qLen = buildDnsQuery(truncOpt, 0x3333, "ok.com", veildns::kDnsTypeA);
+    truncOpt[10] = 0x00; truncOpt[11] = 0x01; // ARCOUNT=1, but no OPT bytes
+    uint8_t out[64] = {};
+    size_t outLen = 0;
+    bool mod = true;
+    CHECK(veildns::stripEdnsClientSubnet(truncOpt, qLen, out, sizeof(out), outLen, &mod));
+    CHECK(!mod && outLen == qLen);
+
+    // Truncated UDP/IPv4 length
+    uint8_t shortPkt[32] = { 0x45, 0x00, 0x00, 0xFF, 0,0,0,0, 64, 17 };
+    CHECK(!veildns::parseIpUdpDnsQuery(shortPkt, sizeof(shortPkt), info));
+
+    // Null / zero-length inputs
+    CHECK(!veildns::responseContainsPrivateIp(nullptr, 0));
+    CHECK(!veildns::responseContainsPrivateIp(loopDns, 5));
 }
 
 void testLruCacheTtlAndEviction() {
@@ -367,7 +573,36 @@ void testEdgeCasesAndWarpGuards() {
     CHECK(wh != nullptr);
     uint8_t wgOut[256] = {};
     CHECK(veildns_warp_encrypt_transport(wh, nullptr, 32, wgOut, sizeof(wgOut)) == 0);
+    uint8_t psk[32] = {};
+    psk[0] = 0x42;
+    veildns_warp_set_psk(wh, psk);
     veildns_warp_destroy(wh);
+
+    // 6. Standard WireGuard .conf parser
+    const char* wgConf =
+        "# Sample VPS config\n"
+        "[Interface]\n"
+        "PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n"
+        "Address = 10.7.0.2/32, fd00::2/128\n"
+        "MTU = 1380\n"
+        "\n"
+        "[Peer]\n"
+        "PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n"
+        "PresharedKey = CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=\n"
+        "AllowedIPs = 0.0.0.0/0, ::/0\n"
+        "Endpoint = vps.example.com:51820\n";
+    veildns::warp::WireGuardConfig parsed;
+    CHECK(veildns::warp::parseWireGuardConfig(wgConf, parsed));
+    CHECK(parsed.privateKey == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    CHECK(parsed.publicKey == "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=");
+    CHECK(parsed.presharedKey == "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=");
+    CHECK(parsed.addressIpv4 == "10.7.0.2");
+    CHECK(parsed.addressIpv6 == "fd00::2");
+    CHECK(parsed.endpointHost == "vps.example.com");
+    CHECK(parsed.endpointPort == 51820);
+    CHECK(parsed.mtu == 1380);
+    CHECK(parsed.allowedIps == "0.0.0.0/0, ::/0");
+    CHECK(!veildns::warp::parseWireGuardConfig("[Interface]\nPrivateKey = only\n", parsed));
 }
 
 } // namespace
@@ -378,6 +613,9 @@ int main() {
     testAiSplitAndAntiLeak();
     testAdBlockAndWhitelist();
     testTlsClientHelloFragmentation();
+    testEdnsClientSubnetStrip();
+    testDnsRebindingProtection();
+    testMalformedPacketEdgeCases();
     testLruCacheTtlAndEviction();
     testCApiRoundTrip();
     testEdgeCasesAndWarpGuards();

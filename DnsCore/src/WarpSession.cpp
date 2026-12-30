@@ -1,6 +1,7 @@
 #include "DnsCore/WarpSession.hpp"
 #include "DnsCore/WarpCrypto.hpp"
 
+#include <cstdlib>
 #include <cstring>
 
 namespace veildns::warp {
@@ -10,7 +11,74 @@ namespace {
 constexpr const char kConstruction[] = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
 constexpr const char kIdentifier[]   = "WireGuard v1 zx2c4 Jason@zx2c4.com";
 constexpr const char kLabelMac1[]    = "mac1----";
-constexpr const uint8_t kZeroPsk[32] = {};
+
+std::string_view trimSv(std::string_view sv) {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+        sv.remove_suffix(1);
+    }
+    return sv;
+}
+
+bool equalsAsciiNoCase(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        char ca = a[i];
+        char cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+void splitAddresses(std::string_view val, std::string& outV4, std::string& outV6) {
+    size_t pos = 0;
+    while (pos < val.size()) {
+        const size_t comma = val.find(',', pos);
+        const size_t end = (comma == std::string_view::npos) ? val.size() : comma;
+        std::string_view item = trimSv(val.substr(pos, end - pos));
+        const size_t slash = item.find('/');
+        if (slash != std::string_view::npos) {
+            item = trimSv(item.substr(0, slash));
+        }
+        if (!item.empty()) {
+            if (item.find(':') != std::string_view::npos) {
+                if (outV6.empty()) outV6.assign(item);
+            } else {
+                if (outV4.empty()) outV4.assign(item);
+            }
+        }
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+}
+
+bool splitEndpoint(std::string_view ep, std::string& outHost, int& outPort) {
+    ep = trimSv(ep);
+    if (ep.empty()) return false;
+    if (ep.front() == '[') {
+        const size_t close = ep.find(']');
+        if (close == std::string_view::npos) return false;
+        outHost.assign(ep.substr(1, close - 1));
+        if (close + 1 < ep.size() && ep[close + 1] == ':') {
+            std::string portStr(ep.substr(close + 2));
+            const int p = std::atoi(portStr.c_str());
+            if (p >= 1 && p <= 65535) outPort = p;
+        }
+        return !outHost.empty();
+    }
+    const size_t colon = ep.rfind(':');
+    if (colon == std::string_view::npos) return false;
+    outHost.assign(trimSv(ep.substr(0, colon)));
+    std::string portStr(trimSv(ep.substr(colon + 1)));
+    const int p = std::atoi(portStr.c_str());
+    if (p < 1 || p > 65535) return false;
+    outPort = p;
+    return !outHost.empty();
+}
 
 inline void store32le(uint8_t* p, uint32_t v) {
     p[0] = static_cast<uint8_t>(v & 0xFF);
@@ -60,6 +128,70 @@ void computeMac1(uint8_t outMac1[16], const uint8_t peerPub[32], const uint8_t* 
 
 } // namespace
 
+bool parseWireGuardConfig(std::string_view iniText, WireGuardConfig& outCfg) {
+    WireGuardConfig cfg;
+    enum class Section { None, Interface, Peer };
+    Section sec = Section::None;
+
+    size_t lineStart = 0;
+    while (lineStart < iniText.size()) {
+        size_t nl = iniText.find('\n', lineStart);
+        const size_t lineEnd = (nl == std::string_view::npos) ? iniText.size() : nl;
+        std::string_view line = trimSv(iniText.substr(lineStart, lineEnd - lineStart));
+        lineStart = (nl == std::string_view::npos) ? iniText.size() : (nl + 1);
+
+        const size_t hash = line.find('#');
+        if (hash != std::string_view::npos) line = trimSv(line.substr(0, hash));
+        const size_t semi = line.find(';');
+        if (semi != std::string_view::npos) line = trimSv(line.substr(0, semi));
+        if (line.empty()) continue;
+
+        if (line.front() == '[' && line.back() == ']') {
+            const std::string_view header = trimSv(line.substr(1, line.size() - 2));
+            if (equalsAsciiNoCase(header, "Interface")) sec = Section::Interface;
+            else if (equalsAsciiNoCase(header, "Peer")) sec = Section::Peer;
+            else sec = Section::None;
+            continue;
+        }
+
+        const size_t eq = line.find('=');
+        if (eq == std::string_view::npos) continue;
+        const std::string_view key = trimSv(line.substr(0, eq));
+        const std::string_view val = trimSv(line.substr(eq + 1));
+
+        if (sec == Section::Interface) {
+            if (equalsAsciiNoCase(key, "PrivateKey")) {
+                cfg.privateKey.assign(val);
+            } else if (equalsAsciiNoCase(key, "Address")) {
+                splitAddresses(val, cfg.addressIpv4, cfg.addressIpv6);
+            } else if (equalsAsciiNoCase(key, "MTU")) {
+                std::string mtuStr(val);
+                const int m = std::atoi(mtuStr.c_str());
+                if (m >= 1200 && m <= 1500) cfg.mtu = m;
+            }
+        } else if (sec == Section::Peer) {
+            if (equalsAsciiNoCase(key, "PublicKey")) {
+                cfg.publicKey.assign(val);
+            } else if (equalsAsciiNoCase(key, "PresharedKey")) {
+                cfg.presharedKey.assign(val);
+            } else if (equalsAsciiNoCase(key, "Endpoint")) {
+                splitEndpoint(val, cfg.endpointHost, cfg.endpointPort);
+            } else if (equalsAsciiNoCase(key, "AllowedIPs")) {
+                cfg.allowedIps.assign(val);
+            }
+        }
+    }
+
+    if (cfg.privateKey.empty() || cfg.publicKey.empty() || cfg.endpointHost.empty() || cfg.endpointPort <= 0) {
+        return false;
+    }
+    if (cfg.addressIpv4.empty()) {
+        cfg.addressIpv4 = "10.0.0.2";
+    }
+    outCfg = std::move(cfg);
+    return true;
+}
+
 WarpSession::WarpSession(const uint8_t staticPriv[32],
                          const uint8_t peerPub[32],
                          const uint8_t reserved[3]) {
@@ -77,6 +209,15 @@ WarpSession::~WarpSession() {
     secureZero(staticPriv_, sizeof(staticPriv_));
     secureZero(staticPub_, sizeof(staticPub_));
     secureZero(peerPub_, sizeof(peerPub_));
+    secureZero(psk_, sizeof(psk_));
+}
+
+void WarpSession::setPresharedKey(const uint8_t psk[32]) {
+    if (psk) {
+        std::memcpy(psk_, psk, 32);
+    } else {
+        secureZero(psk_, sizeof(psk_));
+    }
 }
 
 void WarpSession::reset() {
@@ -193,9 +334,9 @@ bool WarpSession::processHandshakeResponse(const uint8_t inPacket[kHandshakeResp
     wgKdf2(c, dummy, c, dhSe, 32);
     secureZero(dhSe, sizeof(dhSe));
 
-    // Mix zero PSK
+    // Mix PSK (zeroed by default for Cloudflare WARP, optional 32-byte key for custom WireGuard)
     uint8_t tau[32], key[32];
-    wgKdf3(c, tau, key, c, kZeroPsk, 32);
+    wgKdf3(c, tau, key, c, psk_, 32);
     mixHash(h, tau, 32);
 
     // Decrypt empty payload (bytes 44..59 = 16-byte tag)

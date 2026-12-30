@@ -47,6 +47,51 @@ void veildns_set_logging_enabled(VeilDnsHandle handle, int32_t enabled) {
     handle->router.setLoggingEnabled(enabled != 0);
 }
 
+void veildns_set_rebind_protection(VeilDnsHandle handle, int32_t enabled) {
+    if (!handle) return;
+    auto cfg = handle->router.getConfig();
+    cfg.dnsRebindingProtection = (enabled != 0);
+    handle->router.setConfig(cfg);
+}
+
+int32_t veildns_strip_ecs(const uint8_t* in_dns,
+                          size_t in_len,
+                          uint8_t* out_dns,
+                          size_t out_cap,
+                          size_t* out_len,
+                          int32_t* out_modified) {
+    if (out_len) *out_len = 0;
+    if (out_modified) *out_modified = 0;
+    if (!in_dns || !out_dns) return 0;
+    size_t produced = 0;
+    bool modified = false;
+    const bool ok = veildns::stripEdnsClientSubnet(in_dns, in_len, out_dns, out_cap, produced, &modified);
+    if (out_len) *out_len = produced;
+    if (out_modified) *out_modified = modified ? 1 : 0;
+    return ok ? 1 : 0;
+}
+
+int32_t veildns_check_rebinding(VeilDnsHandle handle,
+                                const char* domain,
+                                uint16_t qtype,
+                                const uint8_t* query_dns,
+                                size_t query_dns_len,
+                                const uint8_t* dns_resp,
+                                size_t dns_resp_len,
+                                uint64_t now_sec,
+                                uint8_t* out_dns,
+                                size_t out_cap,
+                                size_t* out_len) {
+    if (out_len) *out_len = 0;
+    if (!handle || !domain || !query_dns || !dns_resp || !out_dns) return 0;
+    size_t produced = 0;
+    const bool blocked = handle->router.checkAndBlockRebinding(
+        domain, qtype, query_dns, query_dns_len, dns_resp, dns_resp_len,
+        now_sec, out_dns, out_cap, produced);
+    if (out_len) *out_len = produced;
+    return blocked ? 1 : 0;
+}
+
 void veildns_load_default_ai_domains(VeilDnsHandle handle) {
     if (!handle) return;
     handle->router.loadDefaultAiDomains();
@@ -189,6 +234,7 @@ size_t veildns_fragment_client_hello(const uint8_t* data,
     for (size_t i = 0; i < toCopy; ++i) {
         out_chunks[i].offset = tmp[i].offset;
         out_chunks[i].length = tmp[i].length;
+        out_chunks[i].delay_ms = tmp[i].delayMs;
     }
     return total;
 }
@@ -202,6 +248,7 @@ void veildns_get_stats(VeilDnsHandle handle, VeilDnsStatsC* out_stats) {
     out_stats->antileak_blocked = s.antiLeakBlocked;
     out_stats->cache_hits = s.cacheHits;
     out_stats->whitelist_hits = s.whitelistHits;
+    out_stats->rebind_blocked = s.rebindBlocked;
     out_stats->domain_count = s.domainCount;
     out_stats->ai_domain_count = s.aiDomainCount;
     out_stats->whitelist_count = s.whitelistCount;
@@ -322,6 +369,11 @@ VeilWarpHandle veildns_warp_create(const uint8_t static_priv32[32],
     if (!static_priv32 || !peer_pub32) return nullptr;
     static const uint8_t kZero[3] = {0, 0, 0};
     return new (std::nothrow) VeilWarpSession(static_priv32, peer_pub32, reserved3 ? reserved3 : kZero);
+}
+
+void veildns_warp_set_psk(VeilWarpHandle handle, const uint8_t psk32[32]) {
+    if (!handle) return;
+    handle->session.setPresharedKey(psk32);
 }
 
 void veildns_warp_destroy(VeilWarpHandle handle) {

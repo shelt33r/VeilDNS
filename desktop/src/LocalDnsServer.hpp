@@ -27,6 +27,7 @@ public:
     void stop();
     bool isRunning() const { return running_.load(); }
     bool isIpv6Listening() const { return ipv6Listening_.load(); }
+    std::string listenIpv4() const;
 
     void addQuickRule(int listType, const std::string& domain);
     void clearCache();
@@ -54,6 +55,8 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> ipv6Listening_{false};
+    mutable std::mutex listenAddrMutex_;
+    std::string listenIpv4_ = "127.0.0.1";
     std::atomic<uintptr_t> sock4_{static_cast<uintptr_t>(~static_cast<uintptr_t>(0))};
     std::atomic<uintptr_t> sock6_{static_cast<uintptr_t>(~static_cast<uintptr_t>(0))};
     std::thread thread4_;

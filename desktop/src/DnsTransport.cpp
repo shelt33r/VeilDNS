@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
+#include <thread>
 
 namespace desktop {
 namespace {
@@ -67,6 +68,9 @@ bool sendFragmented(SOCKET sock, const uint8_t* data, size_t len, bool fragment,
     if (n <= kMaxChunks) {
         for (size_t i = 0; i < n; ++i) {
             if (!sendAll(sock, data + chunks[i].offset, chunks[i].length)) return false;
+            if (chunks[i].delayMs > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(chunks[i].delayMs));
+            }
         }
         return true;
     }

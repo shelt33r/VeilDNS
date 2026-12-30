@@ -17,12 +17,18 @@ public:
     static bool isRunningAsAdmin();
     static std::vector<NetworkAdapterInfo> listNetworkAdapters();
 
-    // Sets 127.0.0.1 (+ ::1 if IPv6 enabled) on the given adapter alias, backing up previous DNS.
-    static bool applyLocalDnsToAdapter(const std::string& adapterAlias, bool enableIpv6, std::string& outLog);
+    // Sets local loopback DNS (127.0.0.1 / 127.0.0.53 / 127.0.0.54, + ::1 if IPv6 enabled) on the given adapter alias.
+    static bool applyLocalDnsToAdapter(const std::string& adapterAlias,
+                                       const std::string& ipv4Dns,
+                                       bool enableIpv6,
+                                       std::string& outLog);
     static bool restoreAdapterDns(const std::string& adapterAlias, std::string& outLog);
 
     static bool isBrowserDohDisabledByPolicy();
     static bool setBrowserDohDisabled(bool disable, std::string& outLog);
+
+    static bool isWebRtcLeakProtectedByPolicy();
+    static bool setWebRtcLeakProtected(bool enable, std::string& outLog);
 
     static bool setQuicFirewallBlocked(bool block, std::string& outLog);
 

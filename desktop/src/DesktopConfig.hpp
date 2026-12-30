@@ -23,6 +23,16 @@ struct ListSource {
     bool enabled = false;
 };
 
+struct CustomWireGuardConfig {
+    std::string privateKey;
+    std::string address;
+    std::string publicKey;
+    std::string presharedKey;
+    std::string endpoint;
+    std::string allowedIps = "0.0.0.0/0";
+    int mtu = 1280;
+};
+
 struct DesktopConfig {
     int version = 1;
     std::string language = "ru";
@@ -39,12 +49,16 @@ struct DesktopConfig {
     std::string selectedAdapter;
     bool verifyTlsCert = true;
     bool disableBrowserDoh = true;
+    bool blockWebRtcLeak = false;
+    bool dnsRebindingProtection = true;
     bool blockQuicFirewall = false;
     bool minimizeToTray = true;
     bool autostart = false;
     bool warpEnabled = false;
     std::string warpRoutingMode = "split";
     int warpMtu = 1280;
+    std::string wgProvider = "warp"; // "warp" or "custom"
+    CustomWireGuardConfig customWireGuard;
 
     std::string aiUpstreamId = "magicdns";
     DnsUpstream customAiUpstream{

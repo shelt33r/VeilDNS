@@ -2,8 +2,27 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace veildns::warp {
+
+// Parsed standard WireGuard .conf file ([Interface] + [Peer]).
+struct WireGuardConfig {
+    std::string privateKey;
+    std::string addressIpv4;
+    std::string addressIpv6;
+    std::string publicKey;
+    std::string presharedKey;
+    std::string endpointHost;
+    int endpointPort = 51820;
+    std::string allowedIps = "0.0.0.0/0";
+    int mtu = 1280;
+};
+
+// Parses a standard WireGuard INI configuration text (.conf).
+// Requires PrivateKey, PublicKey, and Endpoint (host:port).
+bool parseWireGuardConfig(std::string_view iniText, WireGuardConfig& outCfg);
 
 // Minimal WireGuard Noise_IKpsk2 session state machine with Cloudflare WARP
 // 3-byte client_id ("reserved") header support and zero heap allocations on hot path.
@@ -21,6 +40,9 @@ public:
 
     WarpSession(const WarpSession&) = delete;
     WarpSession& operator=(const WarpSession&) = delete;
+
+    // Optional 32-byte preshared key for standard WireGuard peers (zeroed by default for WARP).
+    void setPresharedKey(const uint8_t psk[32]);
 
     // Builds a 148-byte WireGuard Handshake Initiation packet (with WARP reserved bytes).
     bool buildHandshakeInit(uint8_t outPacket[kHandshakeInitSize],
@@ -60,6 +82,7 @@ private:
     uint8_t  staticPriv_[32] = {};
     uint8_t  staticPub_[32] = {};
     uint8_t  peerPub_[32] = {};
+    uint8_t  psk_[32] = {};
     uint8_t  reserved_[3] = {};
 
     // Handshake transient state

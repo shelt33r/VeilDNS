@@ -203,6 +203,8 @@ inline const char* kEmbeddedUiPart1b = R"HTML(
         <label class="chk"><input type="checkbox" id="chkVerifyTls" onchange="saveFlags()"> <span data-i18n="chkVerifyTls">Проверять TLS-сертификат</span></label>
         <label class="chk"><input type="checkbox" id="chkQuicFw" onchange="saveFlags()"> <span data-i18n="chkQuicFw">Блок UDP:443 QUIC в Firewall</span></label>
         <label class="chk"><input type="checkbox" id="chkBrowserDoh" onchange="saveFlags()"> <span data-i18n="chkBrowserDoh">Откл. встроенный DoH браузеров</span></label>
+        <label class="chk"><input type="checkbox" id="chkWebRtc" onchange="saveFlags()"> <span data-i18n="chkWebRtc">Защита от утечки WebRTC</span></label>
+        <label class="chk"><input type="checkbox" id="chkRebind" onchange="saveFlags()"> <span data-i18n="chkRebind">Защита от DNS Rebinding</span></label>
         <label class="chk"><input type="checkbox" id="chkAutostart" onchange="saveFlags()"> <span data-i18n="chkAutostart">Автозапуск с Windows</span></label>
         <label class="chk"><input type="checkbox" id="chkTray" onchange="saveFlags()"> <span data-i18n="chkTray">Сворачивать в трей</span></label>
       </div>
@@ -229,6 +231,22 @@ inline const char* kEmbeddedUiPart1b = R"HTML(
           <option value="global" data-i18n="warpOptFull">Global — весь трафик системы</option>
           <option value="warp_only" data-i18n="warpOptOnly">WARP Only — без Split-DNS</option>
         </select>
+      </div>
+      <div class="grid2" style="align-items:center;margin-top:6px;">
+        <select id="wgProviderSel" onchange="saveFlags()">
+          <option value="warp" data-i18n="wgProvWarp">Cloudflare WARP</option>
+          <option value="custom" data-i18n="wgProvCustom">Custom WireGuard (.conf)</option>
+        </select>
+        <label class="btn-like" style="font-size:12px;cursor:pointer;text-align:center;">
+          <span data-i18n="btnLoadWgConf">Загрузить .conf</span>
+          <input type="file" accept=".conf,.txt" style="display:none;" onchange="loadWgConfFile(this)">
+        </label>
+      </div>
+      <div id="customWgBox" class="hidden" style="margin-top:8px;">
+        <textarea id="wgConfTxt" rows="4" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.0.0.2/32&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = host:51820&#10;AllowedIPs = 0.0.0.0/0"></textarea>
+        <div class="row" style="margin-top:6px;">
+          <button class="btn-primary" onclick="importWgConf()" data-i18n="btnImportWg">Импортировать WireGuard .conf</button>
+        </div>
       </div>
       <div class="kv" id="warpInfo" style="margin-top:6px;"></div>
       <div class="row" style="margin-top:8px;">
@@ -427,11 +445,15 @@ async function loadInitial() {
   document.getElementById('chkVerifyTls').checked = c.verifyTlsCert;
   document.getElementById('chkQuicFw').checked = c.blockQuicFirewall;
   document.getElementById('chkBrowserDoh').checked = c.disableBrowserDoh;
+  document.getElementById('chkWebRtc').checked = !!c.blockWebRtcLeak;
+  document.getElementById('chkRebind').checked = c.dnsRebindingProtection !== false;
   document.getElementById('chkAutostart').checked = c.autostart;
   document.getElementById('chkTray').checked = c.minimizeToTray;
   document.getElementById('chkLogging').checked = c.loggingEnabled;
   document.getElementById('chkWarpEnabled').checked = !!c.warpEnabled;
   document.getElementById('warpModeSel').value = c.warpRoutingMode || 'split';
+  document.getElementById('wgProviderSel').value = c.wgProvider || 'warp';
+  document.getElementById('customWgBox').classList.toggle('hidden', (c.wgProvider || 'warp') !== 'custom');
   currentLang = (c.language === 'en') ? 'en' : 'ru';
   applyLang();
 
@@ -468,8 +490,9 @@ function applyStatusView(data) {
   document.getElementById('stLeakCache').textContent = st.antiLeakBlocked + ' / ' + st.cacheHits;
   document.getElementById('ramText').textContent = 'RAM: ' + (st.memoryBytes / (1024*1024)).toFixed(1) + ' MB';
 
+  const bindIp = data.listenIpv4 || '127.0.0.1';
   const proxyTxt = data.running
-    ? `<span class="ok">${t('proxyOn')} 127.0.0.1:53${data.ipv6 ? ' + [::1]:53' : ''} ✓</span>`
+    ? `<span class="ok">${t('proxyOn')} ${escHtml(bindIp)}:53${data.ipv6 ? ' + [::1]:53' : ''} ✓</span>`
     : `<span class="err">${t('proxyOff')}</span>`;
   const dohTxt = data.browserDohDisabled
     ? `<span class="ok">${t('dohOff')}</span>`
@@ -569,12 +592,16 @@ async function saveFlags() {
     verifyTlsCert: document.getElementById('chkVerifyTls').checked,
     blockQuicFirewall: document.getElementById('chkQuicFw').checked,
     disableBrowserDoh: document.getElementById('chkBrowserDoh').checked,
+    blockWebRtcLeak: document.getElementById('chkWebRtc').checked,
+    dnsRebindingProtection: document.getElementById('chkRebind').checked,
     autostart: document.getElementById('chkAutostart').checked,
     minimizeToTray: document.getElementById('chkTray').checked,
     loggingEnabled: document.getElementById('chkLogging').checked,
     warpEnabled: document.getElementById('chkWarpEnabled').checked,
+    wgProvider: document.getElementById('wgProviderSel').value,
     warpRoutingMode: document.getElementById('warpModeSel').value
   };
+  document.getElementById('customWgBox').classList.toggle('hidden', body.wgProvider !== 'custom');
   await api('/api/flags', 'POST', body);
   toast(t('saved'));
   pollStatus();
@@ -743,6 +770,24 @@ function renderWarp(w) {
   }
 }
 
+async function loadWgConfFile(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  const txt = await f.text();
+  document.getElementById('wgProviderSel').value = 'custom';
+  document.getElementById('customWgBox').classList.remove('hidden');
+  document.getElementById('wgConfTxt').value = txt;
+  await importWgConf();
+}
+
+async function importWgConf() {
+  const conf = document.getElementById('wgConfTxt').value.trim();
+  if (!conf) { toast('Empty .conf'); return; }
+  const r = await api('/api/warp/import_conf', 'POST', { conf });
+  toast(r.ok ? (`WireGuard OK: ${r.endpoint}`) : (r.message || 'Import error'));
+  pollStatus();
+}
+
 async function regenerateWarp() {
   const btn = document.getElementById('btnWarpRegen');
   btn.disabled = true; btn.textContent = '...';
@@ -805,7 +850,8 @@ const I18N = {
     chkAdBlock: 'Блокировка рекламы', chkAiSplit: 'Раздельный AI DNS',
     chkAntiLeak: 'Блок IPv6/QUIC (AAAA/SVCB)', chkFrag: 'Резать ClientHello по 3 байта',
     chkVerifyTls: 'Проверять TLS-сертификат', chkQuicFw: 'Блок UDP:443 QUIC в Firewall',
-    chkBrowserDoh: 'Откл. встроенный DoH браузеров', chkAutostart: 'Автозапуск с Windows',
+    chkBrowserDoh: 'Откл. встроенный DoH браузеров', chkWebRtc: 'Защита от утечки WebRTC', chkRebind: 'Защита от DNS Rebinding', chkAutostart: 'Автозапуск с Windows',
+    wgProvWarp: 'Cloudflare WARP', wgProvCustom: 'Свой WireGuard (.conf)', btnLoadWgConf: 'Загрузить .conf', btnImportWg: 'Импортировать WireGuard .conf',
     chkTray: 'Сворачивать в трей',
     btnStart: 'Включить защиту DNS', btnStop: 'Отключить',
     btnCheck: 'Проверить', btnPorts: 'Тест портов', btnClearCache: 'Сбросить кэш',
@@ -845,7 +891,8 @@ const I18N = {
     chkAdBlock: 'Ad blocking', chkAiSplit: 'Split AI DNS',
     chkAntiLeak: 'Block IPv6/QUIC (AAAA/SVCB)', chkFrag: 'Fragment ClientHello (3 B)',
     chkVerifyTls: 'Verify TLS certificate', chkQuicFw: 'Block UDP:443 QUIC in Firewall',
-    chkBrowserDoh: 'Disable browser built-in DoH', chkAutostart: 'Launch with Windows',
+    chkBrowserDoh: 'Disable browser built-in DoH', chkWebRtc: 'WebRTC Leak Protection', chkRebind: 'DNS Rebinding Protection', chkAutostart: 'Launch with Windows',
+    wgProvWarp: 'Cloudflare WARP', wgProvCustom: 'Custom WireGuard (.conf)', btnLoadWgConf: 'Load .conf', btnImportWg: 'Import WireGuard .conf',
     chkTray: 'Minimize to tray',
     btnStart: 'Enable DNS protection', btnStop: 'Disable',
     btnCheck: 'Diagnose', btnPorts: 'Port test', btnClearCache: 'Clear cache',

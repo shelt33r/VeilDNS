@@ -38,6 +38,7 @@ const char* actionLabel(veildns::RouteAction a) {
         case veildns::RouteAction::BlockAd: return "BLOCK";
         case veildns::RouteAction::BlockAntiLeak: return "ANTILEAK";
         case veildns::RouteAction::CacheHit: return "CACHE";
+        case veildns::RouteAction::BlockRebind: return "REBIND";
         default: return "DROP";
     }
 }
@@ -320,6 +321,11 @@ void WebUiServer::syncWarpTunnelLocked() {
 }
 
 void WebUiServer::startProtection() {
+    std::string err;
+    (void)startProtection(err);
+}
+
+bool WebUiServer::startProtection(std::string& outError) {
     std::lock_guard<std::mutex> lock(stateMutex_);
     reloadCoreRules();
     // Ensure selected adapter is actually up; fall back to the first active adapter if stale.
@@ -341,13 +347,12 @@ void WebUiServer::startProtection() {
             }
         }
     }
-    std::string err;
-    if (!dnsServer_.start(err)) {
-        dnsServer_.logEvent("✗ " + err);
-        return;
+    if (!dnsServer_.start(outError)) {
+        dnsServer_.logEvent("✗ " + outError);
+        return false;
     }
     std::string logMsg;
-    if (WindowsSystem::applyLocalDnsToAdapter(config_.selectedAdapter, dnsServer_.isIpv6Listening(), logMsg)) {
+    if (WindowsSystem::applyLocalDnsToAdapter(config_.selectedAdapter, dnsServer_.listenIpv4(), dnsServer_.isIpv6Listening(), logMsg)) {
         dnsServer_.logEvent("✓ " + logMsg);
     } else {
         dnsServer_.logEvent("! " + logMsg);
@@ -356,11 +361,16 @@ void WebUiServer::startProtection() {
         WindowsSystem::setBrowserDohDisabled(true, logMsg);
         dnsServer_.logEvent(logMsg);
     }
+    if (config_.blockWebRtcLeak) {
+        WindowsSystem::setWebRtcLeakProtected(true, logMsg);
+        dnsServer_.logEvent(logMsg);
+    }
     if (config_.blockQuicFirewall) {
         WindowsSystem::setQuicFirewallBlocked(true, logMsg);
         dnsServer_.logEvent(logMsg);
     }
     syncWarpTunnelLocked();
+    return true;
 }
 
 void WebUiServer::stopProtection() {
@@ -400,6 +410,7 @@ std::string WebUiServer::buildWarpStatusJson() const {
         << ",\"running\":" << (st.running ? "true" : "false")
         << ",\"connected\":" << (st.connected ? "true" : "false")
         << ",\"mode\":\"" << jsonEscape(config_.warpRoutingMode) << "\""
+        << ",\"provider\":\"" << jsonEscape(config_.wgProvider) << "\""
         << ",\"mtu\":" << config_.warpMtu
         << ",\"registered\":" << (hasCreds ? "true" : "false")
         << ",\"wintun\":" << (wintun ? "true" : "false")
@@ -430,8 +441,10 @@ std::string WebUiServer::buildStateJson(bool includeLogs) {
     std::ostringstream oss;
     oss << "{\"isAdmin\":" << (WindowsSystem::isRunningAsAdmin() ? "true" : "false")
         << ",\"running\":" << (dnsServer_.isRunning() ? "true" : "false")
+        << ",\"listenIpv4\":\"" << jsonEscape(dnsServer_.listenIpv4()) << "\""
         << ",\"ipv6\":" << (dnsServer_.isIpv6Listening() ? "true" : "false")
         << ",\"browserDohDisabled\":" << (WindowsSystem::isBrowserDohDisabledByPolicy() ? "true" : "false")
+        << ",\"webRtcProtected\":" << (WindowsSystem::isWebRtcLeakProtectedByPolicy() ? "true" : "false")
         << ",\"aiLastUpdated\":\"" << jsonEscape(aiUpdated) << "\""
         << ",\"config\":" << configToJson(config_)
         << ",\"warp\":" << buildWarpStatusJson()
@@ -439,6 +452,7 @@ std::string WebUiServer::buildStateJson(bool includeLogs) {
         << ",\"adsBlocked\":" << stats.adsBlocked
         << ",\"aiRouted\":" << stats.aiRouted
         << ",\"antiLeakBlocked\":" << stats.antiLeakBlocked
+        << ",\"rebindBlocked\":" << stats.rebindBlocked
         << ",\"cacheHits\":" << stats.cacheHits
         << ",\"domainCount\":" << stats.domainCount
         << ",\"aiDomainCount\":" << stats.aiDomainCount
@@ -498,14 +512,18 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
     }
 
     if (path == "/api/start") {
-        startProtection();
+        std::string err;
+        const bool started = startProtection(err);
         const bool isEn = (config_.language == "en");
-        if (dnsServer_.isRunning()) {
+        if (started && dnsServer_.isRunning()) {
             return isEn ? "{\"ok\":true,\"message\":\"DNS protection enabled\"}"
                         : "{\"ok\":true,\"message\":\"Защита DNS включена\"}";
         }
-        return isEn ? "{\"ok\":false,\"message\":\"Failed to start (Administrator rights required)\"}"
-                    : "{\"ok\":false,\"message\":\"Ошибка запуска (нужны права Администратора)\"}";
+        const std::string msg = !err.empty()
+            ? err
+            : (isEn ? "Failed to start (Administrator rights required)"
+                    : "Ошибка запуска (нужны права Администратора)");
+        return "{\"ok\":false,\"message\":\"" + jsonEscape(msg) + "\"}";
     }
 
     if (path == "/api/stop") {
@@ -523,6 +541,8 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
         const std::string oldWarpMode = config_.warpRoutingMode;
         const bool oldBlockQuic = config_.blockQuicFirewall;
         const bool oldDisableDoh = config_.disableBrowserDoh;
+        const bool oldBlockWebRtc = config_.blockWebRtcLeak;
+        const std::string oldWgProvider = config_.wgProvider;
 
         jsonExtractString(body, "selectedAdapter", config_.selectedAdapter);
         jsonExtractBool(body, "adBlockEnabled", config_.adBlockEnabled);
@@ -532,12 +552,16 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
         jsonExtractBool(body, "verifyTlsCert", config_.verifyTlsCert);
         jsonExtractBool(body, "blockQuicFirewall", config_.blockQuicFirewall);
         jsonExtractBool(body, "disableBrowserDoh", config_.disableBrowserDoh);
+        jsonExtractBool(body, "blockWebRtcLeak", config_.blockWebRtcLeak);
+        jsonExtractBool(body, "dnsRebindingProtection", config_.dnsRebindingProtection);
         jsonExtractBool(body, "autostart", config_.autostart);
         jsonExtractBool(body, "minimizeToTray", config_.minimizeToTray);
         jsonExtractBool(body, "loggingEnabled", config_.loggingEnabled);
         jsonExtractString(body, "language", config_.language);
         config_.language = (config_.language == "en") ? "en" : "ru";
         jsonExtractBool(body, "warpEnabled", config_.warpEnabled);
+        jsonExtractString(body, "wgProvider", config_.wgProvider);
+        if (config_.wgProvider != "custom") config_.wgProvider = "warp";
         jsonExtractString(body, "warpRoutingMode", config_.warpRoutingMode);
         if (config_.warpRoutingMode == "full") config_.warpRoutingMode = "global";
         if (config_.warpRoutingMode != "global" && config_.warpRoutingMode != "warp_only") {
@@ -549,7 +573,7 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
                 WindowsSystem::restoreAdapterDns(oldAdapter, dnsLog);
                 dnsServer_.logEvent(dnsLog);
             }
-            if (WindowsSystem::applyLocalDnsToAdapter(config_.selectedAdapter, dnsServer_.isIpv6Listening(), dnsLog)) {
+            if (WindowsSystem::applyLocalDnsToAdapter(config_.selectedAdapter, dnsServer_.listenIpv4(), dnsServer_.isIpv6Listening(), dnsLog)) {
                 dnsServer_.logEvent("✓ " + dnsLog);
             } else {
                 dnsServer_.logEvent("! " + dnsLog);
@@ -568,9 +592,16 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
             WindowsSystem::setBrowserDohDisabled(config_.disableBrowserDoh, dohLog);
             dnsServer_.logEvent(dohLog);
         }
+        if (oldBlockWebRtc != config_.blockWebRtcLeak) {
+            std::string rtcLog;
+            WindowsSystem::setWebRtcLeakProtected(config_.blockWebRtcLeak, rtcLog);
+            dnsServer_.logEvent(rtcLog);
+        }
         saveConfigToDisk(config_);
         reloadCoreRules();
-        if (oldWarpEnabled != config_.warpEnabled || oldWarpMode != config_.warpRoutingMode) {
+        if (oldWarpEnabled != config_.warpEnabled ||
+            oldWarpMode != config_.warpRoutingMode ||
+            oldWgProvider != config_.wgProvider) {
             syncWarpTunnelLocked();
         }
         return "{\"ok\":true}";
@@ -815,6 +846,39 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
         }
         dnsServer_.logEvent("✓ wintun.dll installed");
         return "{\"ok\":true,\"message\":\"wintun.dll установлен\"}";
+    }
+
+    if (path == "/api/warp/import_conf") {
+        std::string confText;
+        jsonExtractString(body, "conf", confText);
+        if (confText.empty()) {
+            return "{\"ok\":false,\"message\":\"Empty WireGuard .conf\"}";
+        }
+        veildns::desktop::DesktopWarpCredentials creds;
+        std::string err;
+        if (!veildns::desktop::WarpDesktop::importCustomWireGuardConf(confText, creds, err)) {
+            dnsServer_.logEvent("✗ WireGuard .conf import failed: " + err);
+            return "{\"ok\":false,\"message\":\"" + jsonEscape(err) + "\"}";
+        }
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            config_.wgProvider = "custom";
+            config_.customWireGuard.privateKey = creds.privateKeyB64;
+            config_.customWireGuard.publicKey = creds.peerPublicKeyB64;
+            config_.customWireGuard.presharedKey = creds.presharedKeyB64;
+            config_.customWireGuard.address = creds.assignedIpv4;
+            config_.customWireGuard.endpoint = creds.endpointHost + ":" + std::to_string(creds.endpointPort);
+            config_.customWireGuard.allowedIps = creds.allowedIps;
+            config_.customWireGuard.mtu = creds.mtu;
+            saveConfigToDisk(config_);
+            if (warpTunnel_.isRunning()) {
+                warpTunnel_.stop();
+                syncWarpTunnelLocked();
+            }
+        }
+        dnsServer_.logEvent("✓ Custom WireGuard config imported (" + creds.endpointHost + ":" + std::to_string(creds.endpointPort) + ")");
+        return "{\"ok\":true,\"endpoint\":\"" + jsonEscape(creds.endpointHost) + ":" + std::to_string(creds.endpointPort)
+             + "\",\"ipv4\":\"" + jsonEscape(creds.assignedIpv4) + "\",\"mtu\":" + std::to_string(creds.mtu) + "}";
     }
 
     if (path == "/api/warp/regenerate") {

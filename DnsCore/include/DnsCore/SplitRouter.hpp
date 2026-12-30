@@ -18,7 +18,8 @@ enum class RouteAction : int32_t {
     ForwardAi       = 2,  // Send to AI / SmartDNS DoH/DoT server
     BlockAd         = 3,  // Immediate sinkhole response written to outBuf
     BlockAntiLeak   = 4,  // Immediate empty NOERROR for AI AAAA/SVCB/HTTPS
-    CacheHit        = 5   // Immediate cached DNS response written to outBuf
+    CacheHit        = 5,  // Immediate cached DNS response written to outBuf
+    BlockRebind     = 6   // DNS Rebinding response blocked (REFUSED)
 };
 
 struct RouterConfig {
@@ -27,6 +28,7 @@ struct RouterConfig {
     bool antiLeakEnabled = true;
     bool tlsFragmentEnabled = true;
     bool loggingEnabled = true;
+    bool dnsRebindingProtection = true;
     uint16_t tlsFragmentSize = 3;
 };
 
@@ -37,6 +39,7 @@ struct RouterStats {
     uint64_t antiLeakBlocked = 0;
     uint64_t cacheHits = 0;
     uint64_t whitelistHits = 0;
+    uint64_t rebindBlocked = 0;
     uint64_t domainCount = 0;
     uint64_t aiDomainCount = 0;
     uint64_t whitelistCount = 0;
@@ -105,6 +108,20 @@ public:
 
     void clearCache();
 
+    // Checks an upstream DNS response for DNS Rebinding (private/loopback IPv4/IPv6 answers
+    // for non-local, non-whitelisted domains). If blocked, writes a REFUSED response to outDns,
+    // increments rebindBlocked_, logs RouteAction::BlockRebind, and returns true.
+    bool checkAndBlockRebinding(std::string_view domain,
+                                uint16_t qtype,
+                                const uint8_t* queryDns,
+                                size_t queryDnsLen,
+                                const uint8_t* dnsResp,
+                                size_t dnsRespLen,
+                                uint64_t nowSec,
+                                uint8_t* outDns,
+                                size_t outDnsCap,
+                                size_t& outDnsLen);
+
     // Dynamic Split-Routing (Split-DNS -> WARP)
     // Records resolved IPv4 A answers from a DNS response into either WARP or direct-exclusion table.
     size_t recordResolvedIps(std::string_view domain,
@@ -153,6 +170,7 @@ private:
     uint64_t antiLeakBlocked_ = 0;
     uint64_t cacheHits_ = 0;
     uint64_t whitelistHits_ = 0;
+    uint64_t rebindBlocked_ = 0;
 
     LogEntry logRing_[kLogRingCapacity] = {};
     size_t logWriteIdx_ = 0;

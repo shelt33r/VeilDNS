@@ -54,6 +54,28 @@ struct HomeView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
 
+                    if controller.mode == .dnsSettingsFallback {
+                        VStack(spacing: 4) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(s.fallbackModeBadge)
+                                    .font(.system(size: 11, weight: .bold))
+                            }
+                            .foregroundColor(VeilTheme.warningAmber)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(VeilTheme.warningAmber.opacity(0.14))
+                            .clipShape(Capsule())
+
+                            Text(s.fallbackModeHint)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(VeilTheme.warningAmber.opacity(0.92))
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 8)
+                        }
+                    }
+
                     if !controller.appGroupOk {
                         Text(s.isRu ? "AppGroup недоступен (cert)" : "AppGroup unavailable (cert)")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -165,6 +187,17 @@ struct HomeView: View {
                         Text(diagOut)
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(VeilTheme.secondaryText)
+                    }
+                    if controller.mode == .dnsSettingsFallback {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(VeilTheme.warningAmber)
+                            Text(s.fallbackModeHint)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(VeilTheme.warningAmber)
+                        }
+                        .padding(.top, 2)
                     }
                 }
                 .padding(14)

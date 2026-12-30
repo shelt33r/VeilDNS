@@ -200,10 +200,11 @@ bool WarpTunnel::start(const std::string& routingMode, int mtu, std::string& out
 
     const auto priv = b64Decode(creds.privateKeyB64);
     const auto peerPub = b64Decode(creds.peerPublicKeyB64);
-    auto reserved = b64Decode(creds.reservedB64);
+    const auto psk = creds.presharedKeyB64.empty() ? std::vector<uint8_t>{} : b64Decode(creds.presharedKeyB64);
+    std::vector<uint8_t> reserved = creds.isCustom ? std::vector<uint8_t>{0, 0, 0} : b64Decode(creds.reservedB64);
     if (priv.size() != 32 || peerPub.size() != 32) {
         FreeLibrary(dll);
-        outError = "Invalid WARP credentials. Regenerate keys.";
+        outError = creds.isCustom ? "Invalid custom WireGuard keys." : "Invalid WARP credentials. Regenerate keys.";
         setLastError(outError);
         return false;
     }
@@ -211,6 +212,12 @@ bool WarpTunnel::start(const std::string& routingMode, int mtu, std::string& out
 
     uint32_t epIp = 0;
     if (!resolveIpv4HostOrder(creds.endpointHost, epIp)) {
+        if (creds.isCustom) {
+            FreeLibrary(dll);
+            outError = "Failed to resolve custom WireGuard endpoint: " + creds.endpointHost;
+            setLastError(outError);
+            return false;
+        }
         // Cloudflare WARP engage fallback IPv4
         in_addr fallback{};
         inet_pton(AF_INET, "162.159.192.1", &fallback);
@@ -255,8 +262,11 @@ bool WarpTunnel::start(const std::string& routingMode, int mtu, std::string& out
     InitializeIpInterfaceEntry(&ifaceRow);
     ifaceRow.Family = AF_INET;
     ifaceRow.InterfaceLuid = luid;
+    const int effectiveMtu = creds.isCustom && creds.mtu >= 1200 && creds.mtu <= 1500
+        ? creds.mtu
+        : (mtu > 0 ? mtu : 1280);
     if (GetIpInterfaceEntry(&ifaceRow) == NO_ERROR) {
-        ifaceRow.NlMtu = static_cast<ULONG>(mtu > 0 ? mtu : 1280);
+        ifaceRow.NlMtu = static_cast<ULONG>(effectiveMtu);
         ifaceRow.Metric = 5;
         ifaceRow.UseAutomaticMetric = FALSE;
         SetIpInterfaceEntry(&ifaceRow);
@@ -311,6 +321,9 @@ bool WarpTunnel::start(const std::string& routingMode, int mtu, std::string& out
     {
         std::lock_guard<std::mutex> lk(sessionMtx_);
         session_ = std::make_unique<veildns::warp::WarpSession>(priv.data(), peerPub.data(), reserved.data());
+        if (psk.size() == 32) {
+            session_->setPresharedKey(psk.data());
+        }
     }
 
     // Install full-tunnel routes if requested.

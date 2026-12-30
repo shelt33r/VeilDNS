@@ -147,7 +147,10 @@ std::vector<NetworkAdapterInfo> WindowsSystem::listNetworkAdapters() {
     return out;
 }
 
-bool WindowsSystem::applyLocalDnsToAdapter(const std::string& adapterAlias, bool enableIpv6, std::string& outLog) {
+bool WindowsSystem::applyLocalDnsToAdapter(const std::string& adapterAlias,
+                                           const std::string& ipv4Dns,
+                                           bool enableIpv6,
+                                           std::string& outLog) {
     if (adapterAlias.empty()) {
         outLog = "No network adapter selected";
         return false;
@@ -157,11 +160,15 @@ bool WindowsSystem::applyLocalDnsToAdapter(const std::string& adapterAlias, bool
         return false;
     }
 
+    const std::string targetIp = (ipv4Dns == "127.0.0.53" || ipv4Dns == "127.0.0.54")
+        ? ipv4Dns
+        : "127.0.0.1";
+
     // Save backup of current DNS servers once
     auto adapters = listNetworkAdapters();
     for (const auto& a : adapters) {
         if (a.alias == adapterAlias) {
-            bool alreadyLocal = !a.dnsServers.empty() && a.dnsServers[0] == "127.0.0.1";
+            const bool alreadyLocal = !a.dnsServers.empty() && a.dnsServers[0].rfind("127.0.0.", 0) == 0;
             if (!alreadyLocal) {
                 std::ofstream ofs(backupDnsPath(), std::ios::trunc);
                 if (ofs.is_open()) {
@@ -178,7 +185,7 @@ bool WindowsSystem::applyLocalDnsToAdapter(const std::string& adapterAlias, bool
     std::wstring aliasW = utf8ToWide(adapterAlias);
     // Strip embedded quotes so netsh argument quoting cannot break
     aliasW.erase(std::remove(aliasW.begin(), aliasW.end(), L'"'), aliasW.end());
-    std::wstring cmd4 = L"netsh interface ipv4 set dnsservers name=\"" + aliasW + L"\" source=static address=127.0.0.1 validate=no";
+    std::wstring cmd4 = L"netsh interface ipv4 set dnsservers name=\"" + aliasW + L"\" source=static address=" + utf8ToWide(targetIp) + L" validate=no";
     int rc4 = runHiddenProcess(cmd4);
     if (enableIpv6) {
         std::wstring cmd6 = L"netsh interface ipv6 set dnsservers name=\"" + aliasW + L"\" source=static address=::1 validate=no";
@@ -187,8 +194,8 @@ bool WindowsSystem::applyLocalDnsToAdapter(const std::string& adapterAlias, bool
     flushWindowsDnsCache();
     if (rc4 == 0) {
         outLog = enableIpv6
-            ? "Adapter DNS -> 127.0.0.1 + ::1 (" + adapterAlias + "), cache flushed"
-            : "Adapter DNS -> 127.0.0.1 (" + adapterAlias + "), cache flushed";
+            ? "Adapter DNS -> " + targetIp + " + ::1 (" + adapterAlias + "), cache flushed"
+            : "Adapter DNS -> " + targetIp + " (" + adapterAlias + "), cache flushed";
         return true;
     }
     outLog = "Failed to set DNS on adapter " + adapterAlias;
@@ -218,7 +225,7 @@ bool WindowsSystem::restoreAdapterDns(const std::string& adapterAlias, std::stri
             size_t comma = backupContent.find(',', pos);
             size_t end = (comma == std::string::npos) ? backupContent.size() : comma;
             std::string ip = backupContent.substr(pos, end - pos);
-            if (!ip.empty() && ip != "127.0.0.1" && ip.find(':') == std::string::npos) {
+            if (!ip.empty() && ip.rfind("127.0.0.", 0) != 0 && ip.find(':') == std::string::npos) {
                 backedUpV4.push_back(ip);
             }
             if (comma == std::string::npos) break;
@@ -281,6 +288,40 @@ bool WindowsSystem::setBrowserDohDisabled(bool disable, std::string& outLog) {
         deleteRegValue(HKEY_LOCAL_MACHINE, braveKey, L"DnsOverHttpsMode");
         deleteRegValue(HKEY_LOCAL_MACHINE, ffKey, L"Enabled");
         outLog = "✓ Browser built-in DoH policy restored";
+    }
+    return true;
+}
+
+bool WindowsSystem::isWebRtcLeakProtectedByPolicy() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Policies\\Google\\Chrome", 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return false;
+    }
+    wchar_t buf[64] = {};
+    DWORD size = sizeof(buf);
+    DWORD type = 0;
+    LSTATUS st = RegQueryValueExW(hKey, L"WebRtcIPHandlingPolicy", nullptr, &type, reinterpret_cast<BYTE*>(buf), &size);
+    RegCloseKey(hKey);
+    return (st == ERROR_SUCCESS && wcscmp(buf, L"disable_non_proxied_udp") == 0);
+}
+
+bool WindowsSystem::setWebRtcLeakProtected(bool enable, std::string& outLog) {
+    static constexpr const wchar_t* kKeys[] = {
+        L"Software\\Policies\\Google\\Chrome",
+        L"Software\\Policies\\Microsoft\\Edge",
+        L"Software\\Policies\\BraveSoftware\\Brave-Browser",
+        L"Software\\Policies\\Yandex\\YandexBrowser"
+    };
+    if (enable) {
+        for (const wchar_t* key : kKeys) {
+            setRegString(HKEY_CURRENT_USER, key, L"WebRtcIPHandlingPolicy", L"disable_non_proxied_udp");
+        }
+        outLog = "✓ WebRTC leak protection enabled (disable_non_proxied_udp; restart browser to apply)";
+    } else {
+        for (const wchar_t* key : kKeys) {
+            deleteRegValue(HKEY_CURRENT_USER, key, L"WebRtcIPHandlingPolicy");
+        }
+        outLog = "✓ WebRTC leak protection policy removed";
     }
     return true;
 }

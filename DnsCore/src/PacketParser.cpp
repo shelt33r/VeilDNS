@@ -290,6 +290,270 @@ bool buildNoErrorEmptyDnsResponse(const uint8_t* queryDns,
     return true;
 }
 
+bool buildRefusedDnsResponse(const uint8_t* queryDns,
+                             size_t queryDnsLen,
+                             const DnsQueryInfo& info,
+                             uint8_t* outDns,
+                             size_t outDnsCap,
+                             size_t& outDnsLen) {
+    if (!queryDns || !outDns || info.questionEndOffset < 12 || info.questionEndOffset > queryDnsLen) {
+        return false;
+    }
+    const size_t needed = info.questionEndOffset;
+    if (outDnsCap < needed) {
+        return false;
+    }
+
+    std::memcpy(outDns, queryDns, needed);
+    // QR=1, RD copied from query, RA=1, RCODE=5 (REFUSED)
+    const uint16_t rd = static_cast<uint16_t>(info.flags & 0x0100u);
+    writeBe16(outDns + 2, static_cast<uint16_t>(0x8085u | rd));
+    writeBe16(outDns + 4, 1); // QDCOUNT
+    writeBe16(outDns + 6, 0); // ANCOUNT
+    writeBe16(outDns + 8, 0); // NSCOUNT
+    writeBe16(outDns + 10, 0); // ARCOUNT
+    outDnsLen = needed;
+    return true;
+}
+
+bool stripEdnsClientSubnet(const uint8_t* inDns,
+                           size_t inLen,
+                           uint8_t* outDns,
+                           size_t outCap,
+                           size_t& outLen,
+                           bool* outModified) {
+    if (outModified) *outModified = false;
+    outLen = 0;
+    if (!inDns || !outDns || inLen < 12 || outCap < inLen) {
+        return false;
+    }
+
+    const uint16_t arCount = readBe16(inDns + 10);
+    if (arCount == 0) {
+        std::memcpy(outDns, inDns, inLen);
+        outLen = inLen;
+        return true;
+    }
+
+    const uint16_t qdCount = readBe16(inDns + 4);
+    const uint16_t anCount = readBe16(inDns + 6);
+    const uint16_t nsCount = readBe16(inDns + 8);
+
+    auto copyUnchanged = [&]() -> bool {
+        if (outModified) *outModified = false;
+        std::memcpy(outDns, inDns, inLen);
+        outLen = inLen;
+        return true;
+    };
+
+    size_t offset = 12;
+    for (uint16_t i = 0; i < qdCount; ++i) {
+        if (!skipDnsName(inDns, inLen, offset) || offset + 4 > inLen) {
+            return copyUnchanged();
+        }
+        offset += 4;
+    }
+
+    const uint32_t preArRecords = static_cast<uint32_t>(anCount) + static_cast<uint32_t>(nsCount);
+    for (uint32_t i = 0; i < preArRecords; ++i) {
+        if (!skipDnsName(inDns, inLen, offset) || offset + 10 > inLen) {
+            return copyUnchanged();
+        }
+        const uint16_t rdLen = readBe16(inDns + offset + 8);
+        offset += 10;
+        if (offset + rdLen > inLen) {
+            return copyUnchanged();
+        }
+        offset += rdLen;
+    }
+
+    // Copy header + Questions + Answers + Authority verbatim.
+    std::memcpy(outDns, inDns, offset);
+    size_t writePos = offset;
+    bool modified = false;
+
+    for (uint16_t i = 0; i < arCount; ++i) {
+        const size_t rrStart = offset;
+        if (!skipDnsName(inDns, inLen, offset) || offset + 10 > inLen) {
+            return copyUnchanged();
+        }
+        const uint16_t rtype = readBe16(inDns + offset);
+        const uint16_t rdLen = readBe16(inDns + offset + 8);
+        const size_t rrHeaderEnd = offset + 10;
+        if (rrHeaderEnd + rdLen > inLen) {
+            return copyUnchanged();
+        }
+
+        if (rtype != kDnsTypeOPT) {
+            const size_t rrTotal = (rrHeaderEnd + rdLen) - rrStart;
+            if (writePos + rrTotal > outCap) {
+                return copyUnchanged();
+            }
+            std::memcpy(outDns + writePos, inDns + rrStart, rrTotal);
+            writePos += rrTotal;
+            offset = rrHeaderEnd + rdLen;
+            continue;
+        }
+
+        // Copy OPT RR owner name + fixed 10-byte header; rdLen will be updated below.
+        const size_t optHeaderBytes = rrHeaderEnd - rrStart;
+        if (writePos + optHeaderBytes > outCap) {
+            return copyUnchanged();
+        }
+        std::memcpy(outDns + writePos, inDns + rrStart, optHeaderBytes);
+        const size_t rdLenOutPos = writePos + optHeaderBytes - 2;
+        writePos += optHeaderBytes;
+        const size_t rdataStartOut = writePos;
+
+        size_t optPos = rrHeaderEnd;
+        const size_t optEnd = rrHeaderEnd + rdLen;
+        while (optPos < optEnd) {
+            if (optPos + 4 > optEnd) {
+                return copyUnchanged();
+            }
+            const uint16_t optCode = readBe16(inDns + optPos);
+            const uint16_t optLen = readBe16(inDns + optPos + 2);
+            optPos += 4;
+            if (optPos + optLen > optEnd) {
+                return copyUnchanged();
+            }
+
+            if (optCode == kEdnsOptClientSubnet && optLen >= 4) {
+                // Rewrite ECS to 0.0.0.0/0 (family 1) or ::/0 (family 2): 4 bytes total, no address bytes.
+                const uint16_t family = readBe16(inDns + optPos);
+                if (writePos + 8 > outCap) {
+                    return copyUnchanged();
+                }
+                const uint16_t srcPrefix = inDns[optPos + 2];
+                const uint16_t scopePrefix = inDns[optPos + 3];
+                if (optLen != 4 || srcPrefix != 0 || scopePrefix != 0) {
+                    modified = true;
+                }
+                writeBe16(outDns + writePos + 0, kEdnsOptClientSubnet);
+                writeBe16(outDns + writePos + 2, 4);
+                writeBe16(outDns + writePos + 4, family);
+                outDns[writePos + 6] = 0; // SOURCE PREFIX-LENGTH = 0
+                outDns[writePos + 7] = 0; // SCOPE PREFIX-LENGTH = 0
+                writePos += 8;
+            } else {
+                const size_t tlvTotal = 4u + optLen;
+                if (writePos + tlvTotal > outCap) {
+                    return copyUnchanged();
+                }
+                std::memcpy(outDns + writePos, inDns + optPos - 4, tlvTotal);
+                writePos += tlvTotal;
+            }
+            optPos += optLen;
+        }
+
+        const size_t newRdLen = writePos - rdataStartOut;
+        writeBe16(outDns + rdLenOutPos, static_cast<uint16_t>(newRdLen));
+        offset = optEnd;
+    }
+
+    // Preserve any trailing bytes (rare, defensive).
+    if (offset < inLen) {
+        const size_t tail = inLen - offset;
+        if (writePos + tail > outCap) {
+            return copyUnchanged();
+        }
+        std::memcpy(outDns + writePos, inDns + offset, tail);
+        writePos += tail;
+    }
+
+    outLen = writePos;
+    if (outModified) *outModified = modified;
+    return true;
+}
+
+bool isPrivateOrLoopbackIpv4(uint32_t ip) {
+    if ((ip & 0xFF000000u) == 0x7F000000u) return true; // 127.0.0.0/8 (loopback)
+    if ((ip & 0xFF000000u) == 0x0A000000u) return true; // 10.0.0.0/8 (RFC 1918)
+    if ((ip & 0xFFF00000u) == 0xAC100000u) return true; // 172.16.0.0/12 (RFC 1918)
+    if ((ip & 0xFFFF0000u) == 0xC0A80000u) return true; // 192.168.0.0/16 (RFC 1918)
+    if ((ip & 0xFF000000u) == 0x00000000u) return true; // 0.0.0.0/8 (unspecified)
+    if ((ip & 0xFFFF0000u) == 0xA9FE0000u) return true; // 169.254.0.0/16 (link-local)
+    return false;
+}
+
+bool isPrivateOrLoopbackIpv6(const uint8_t ip[16]) {
+    if (!ip) return false;
+    bool allZeroPrefix = true;
+    for (int i = 0; i < 15; ++i) {
+        if (ip[i] != 0) {
+            allZeroPrefix = false;
+            break;
+        }
+    }
+    if (allZeroPrefix && (ip[15] == 0 || ip[15] == 1)) {
+        return true; // :: or ::1
+    }
+    if ((ip[0] & 0xFEu) == 0xFCu) {
+        return true; // fc00::/7 (ULA)
+    }
+    if (ip[0] == 0xFEu && (ip[1] & 0xC0u) == 0x80u) {
+        return true; // fe80::/10 (link-local)
+    }
+    // IPv4-mapped IPv6 ::ffff:a.b.c.d
+    bool isV4Mapped = true;
+    for (int i = 0; i < 10; ++i) {
+        if (ip[i] != 0) {
+            isV4Mapped = false;
+            break;
+        }
+    }
+    if (isV4Mapped && ip[10] == 0xFFu && ip[11] == 0xFFu) {
+        const uint32_t v4 = readBe32(ip + 12);
+        return isPrivateOrLoopbackIpv4(v4);
+    }
+    return false;
+}
+
+bool responseContainsPrivateIp(const uint8_t* dnsResp, size_t dnsRespLen) {
+    if (!dnsResp || dnsRespLen < 12) {
+        return false;
+    }
+    const uint16_t qdCount = readBe16(dnsResp + 4);
+    const uint16_t anCount = readBe16(dnsResp + 6);
+    if (anCount == 0) {
+        return false;
+    }
+
+    size_t offset = 12;
+    for (uint16_t i = 0; i < qdCount; ++i) {
+        if (!skipDnsName(dnsResp, dnsRespLen, offset) || offset + 4 > dnsRespLen) {
+            return false;
+        }
+        offset += 4;
+    }
+
+    for (uint16_t i = 0; i < anCount; ++i) {
+        if (!skipDnsName(dnsResp, dnsRespLen, offset) || offset + 10 > dnsRespLen) {
+            return false;
+        }
+        const uint16_t rtype = readBe16(dnsResp + offset);
+        const uint16_t rclass = readBe16(dnsResp + offset + 2);
+        const uint16_t rdLen = readBe16(dnsResp + offset + 8);
+        offset += 10;
+        if (offset + rdLen > dnsRespLen) {
+            return false;
+        }
+        if (rclass == kDnsClassIN) {
+            if (rtype == kDnsTypeA && rdLen == 4) {
+                if (isPrivateOrLoopbackIpv4(readBe32(dnsResp + offset))) {
+                    return true;
+                }
+            } else if (rtype == kDnsTypeAAAA && rdLen == 16) {
+                if (isPrivateOrLoopbackIpv6(dnsResp + offset)) {
+                    return true;
+                }
+            }
+        }
+        offset += rdLen;
+    }
+    return false;
+}
+
 bool buildSinkholeDnsResponse(const uint8_t* queryDns,
                               size_t queryDnsLen,
                               const DnsQueryInfo& info,

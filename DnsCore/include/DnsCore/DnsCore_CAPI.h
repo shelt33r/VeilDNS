@@ -16,7 +16,8 @@ enum VeilDnsAction {
     VEILDNS_ACTION_FORWARD_AI      = 2,
     VEILDNS_ACTION_BLOCK_AD        = 3,
     VEILDNS_ACTION_BLOCK_ANTILEAK  = 4,
-    VEILDNS_ACTION_CACHE_HIT       = 5
+    VEILDNS_ACTION_CACHE_HIT       = 5,
+    VEILDNS_ACTION_BLOCK_REBIND    = 6
 };
 
 enum VeilDnsRuleList {
@@ -32,6 +33,7 @@ typedef struct VeilDnsStatsC {
     uint64_t antileak_blocked;
     uint64_t cache_hits;
     uint64_t whitelist_hits;
+    uint64_t rebind_blocked;
     uint64_t domain_count;
     uint64_t ai_domain_count;
     uint64_t whitelist_count;
@@ -49,6 +51,7 @@ typedef struct VeilDnsLogEntryC {
 typedef struct VeilDnsChunkC {
     size_t offset;
     size_t length;
+    uint16_t delay_ms;
 } VeilDnsChunkC;
 
 // Lifecycle
@@ -64,6 +67,28 @@ void veildns_set_flags(VeilDnsHandle handle,
                        uint16_t tls_fragment_size);
 
 void veildns_set_logging_enabled(VeilDnsHandle handle, int32_t enabled);
+void veildns_set_rebind_protection(VeilDnsHandle handle, int32_t enabled);
+
+// EDNS0 Client Subnet scrubbing (0.0.0.0/0 or ::/0)
+int32_t veildns_strip_ecs(const uint8_t* in_dns,
+                          size_t in_len,
+                          uint8_t* out_dns,
+                          size_t out_cap,
+                          size_t* out_len,
+                          int32_t* out_modified);
+
+// DNS Rebinding check on upstream response; returns 1 and writes REFUSED to out_dns if blocked
+int32_t veildns_check_rebinding(VeilDnsHandle handle,
+                                const char* domain,
+                                uint16_t qtype,
+                                const uint8_t* query_dns,
+                                size_t query_dns_len,
+                                const uint8_t* dns_resp,
+                                size_t dns_resp_len,
+                                uint64_t now_sec,
+                                uint8_t* out_dns,
+                                size_t out_cap,
+                                size_t* out_len);
 
 // Domain rules
 void veildns_load_default_ai_domains(VeilDnsHandle handle);
@@ -158,6 +183,7 @@ void veildns_warp_generate_keypair(const uint8_t random_seed32[32],
 VeilWarpHandle veildns_warp_create(const uint8_t static_priv32[32],
                                    const uint8_t peer_pub32[32],
                                    const uint8_t reserved3[3]);
+void veildns_warp_set_psk(VeilWarpHandle handle, const uint8_t psk32[32]);
 void veildns_warp_destroy(VeilWarpHandle handle);
 int32_t veildns_warp_build_handshake_init(VeilWarpHandle handle,
                                           const uint8_t eph_priv32[32],

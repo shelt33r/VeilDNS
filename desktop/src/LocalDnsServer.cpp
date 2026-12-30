@@ -5,6 +5,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <mswsock.h>
+#include <iphlpapi.h>
 
 #include <chrono>
 #include <cstring>
@@ -17,6 +18,50 @@ uint64_t nowEpochSec() {
     return static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+std::string describePort53Owner(const char* ipv4Str) {
+    ULONG size = 0;
+    DWORD rc = GetExtendedUdpTable(nullptr, &size, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0);
+    if (rc != ERROR_INSUFFICIENT_BUFFER || size == 0) {
+        return "";
+    }
+    std::vector<uint8_t> buf(size);
+    rc = GetExtendedUdpTable(buf.data(), &size, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0);
+    if (rc != NO_ERROR) {
+        return "";
+    }
+    in_addr targetAddr{};
+    if (inet_pton(AF_INET, ipv4Str, &targetAddr) != 1) {
+        return "";
+    }
+    const auto* table = reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(buf.data());
+    const uint16_t port53Net = htons(53);
+    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+        const auto& row = table->table[i];
+        if (static_cast<uint16_t>(row.dwLocalPort & 0xFFFFu) != port53Net) {
+            continue;
+        }
+        // Match either the specific loopback address or wildcard 0.0.0.0
+        if (row.dwLocalAddr != 0 && row.dwLocalAddr != targetAddr.s_addr) {
+            continue;
+        }
+        const DWORD pid = row.dwOwningPid;
+        std::string procName = "unknown";
+        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (hProc) {
+            char exePath[MAX_PATH] = {};
+            DWORD exeLen = MAX_PATH;
+            if (QueryFullProcessImageNameA(hProc, 0, exePath, &exeLen) && exeLen > 0) {
+                std::string full(exePath, exeLen);
+                const size_t slash = full.find_last_of("\\/");
+                procName = (slash == std::string::npos) ? full : full.substr(slash + 1);
+            }
+            CloseHandle(hProc);
+        }
+        return procName + " (PID " + std::to_string(pid) + ")";
+    }
+    return "";
 }
 
 void disableUdpConnReset(SOCKET s) {
@@ -70,6 +115,7 @@ void LocalDnsServer::applyConfig(const DesktopConfig& cfg,
     rc.tlsFragmentEnabled = cfg.tlsFragmentEnabled;
     rc.tlsFragmentSize = static_cast<uint16_t>(cfg.tlsFragmentSize > 0 ? cfg.tlsFragmentSize : 3);
     rc.loggingEnabled = cfg.loggingEnabled;
+    rc.dnsRebindingProtection = cfg.dnsRebindingProtection;
     router_.setConfig(rc);
 
     std::ostringstream ai;
@@ -90,32 +136,70 @@ void LocalDnsServer::applyConfig(const DesktopConfig& cfg,
     router_.finalizeAdBlock();
 }
 
+std::string LocalDnsServer::listenIpv4() const {
+    std::lock_guard<std::mutex> lk(listenAddrMutex_);
+    return listenIpv4_;
+}
+
 bool LocalDnsServer::start(std::string& outError) {
     if (running_.load()) return true;
 
-    SOCKET s4 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    static constexpr const char* kCandidates[] = { "127.0.0.1", "127.0.0.53", "127.0.0.54" };
+    SOCKET s4 = INVALID_SOCKET;
+    std::string boundIp;
+    int lastErr = 0;
+    std::string lastOwner;
+
+    for (const char* cand : kCandidates) {
+        SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (sock == INVALID_SOCKET) {
+            outError = "Failed to create IPv4 UDP socket";
+            return false;
+        }
+        BOOL exclusive = TRUE;
+        setsockopt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+        disableUdpConnReset(sock);
+        sockaddr_in addr4{};
+        addr4.sin_family = AF_INET;
+        addr4.sin_port = htons(53);
+        inet_pton(AF_INET, cand, &addr4.sin_addr);
+
+        if (bind(sock, reinterpret_cast<sockaddr*>(&addr4), sizeof(addr4)) == 0) {
+            s4 = sock;
+            boundIp = cand;
+            break;
+        }
+
+        lastErr = WSAGetLastError();
+        closesocket(sock);
+        const std::string owner = describePort53Owner(cand);
+        if (!owner.empty()) {
+            lastOwner = owner;
+            logEvent(std::string("! Port ") + cand + ":53 is busy by " + owner + " — trying fallback");
+        } else {
+            logEvent(std::string("! Cannot bind ") + cand + ":53 (WSA " + std::to_string(lastErr) + ") — trying fallback");
+        }
+    }
+
     if (s4 == INVALID_SOCKET) {
-        outError = "Failed to create IPv4 UDP socket";
+        outError = "Cannot bind UDP port 53 on 127.0.0.1, 127.0.0.53, or 127.0.0.54 (WSA " + std::to_string(lastErr) + ")";
+        if (!lastOwner.empty()) {
+            outError += ". Port 53 is held by: " + lastOwner;
+        } else {
+            outError += ". Run as Administrator or stop conflicting DNS service (ICS / WSL / Hyper-V).";
+        }
         return false;
     }
-    BOOL exclusive = TRUE;
-    setsockopt(s4, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
-    disableUdpConnReset(s4);
-    sockaddr_in addr4{};
-    addr4.sin_family = AF_INET;
-    addr4.sin_port = htons(53);
-    inet_pton(AF_INET, "127.0.0.1", &addr4.sin_addr);
 
-    if (bind(s4, reinterpret_cast<sockaddr*>(&addr4), sizeof(addr4)) == SOCKET_ERROR) {
-        int err = WSAGetLastError();
-        closesocket(s4);
-        outError = "Cannot bind 127.0.0.1:53 (WSA " + std::to_string(err) + "). Run as Administrator or stop conflicting DNS service.";
-        return false;
+    {
+        std::lock_guard<std::mutex> lk(listenAddrMutex_);
+        listenIpv4_ = boundIp;
     }
 
     sock4_.store(static_cast<uintptr_t>(s4));
     running_.store(true);
 
+    BOOL exclusive = TRUE;
     // Optional IPv6 loopback listener (::1:53)
     SOCKET s6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
     if (s6 != INVALID_SOCKET) {
@@ -139,8 +223,8 @@ bool LocalDnsServer::start(std::string& outError) {
 
     thread4_ = std::thread([this, s4]() { serveLoop(static_cast<uintptr_t>(s4), false); });
     logEvent(ipv6Listening_.load()
-        ? "✓ Local proxy listening on 127.0.0.1:53 + [::1]:53"
-        : "✓ Local proxy listening on 127.0.0.1:53");
+        ? "✓ Local proxy listening on " + boundIp + ":53 + [::1]:53"
+        : "✓ Local proxy listening on " + boundIp + ":53");
     return true;
 }
 
@@ -234,18 +318,46 @@ void LocalDnsServer::handleQuery(uintptr_t sockHandle,
         : cfgCopy.activeDefaultUpstream();
 
     std::vector<uint8_t> resp;
-    bool ok = DnsTransport::forward(query, queryLen, upstream,
+    const uint8_t* forwardQuery = query;
+    size_t forwardLen = queryLen;
+    uint8_t sanitizedQuery[2048];
+    if (action == veildns::RouteAction::ForwardAi && queryLen <= sizeof(sanitizedQuery)) {
+        size_t cleanLen = 0;
+        bool ecsModified = false;
+        if (veildns::stripEdnsClientSubnet(query, queryLen, sanitizedQuery, sizeof(sanitizedQuery), cleanLen, &ecsModified) &&
+            cleanLen > 0) {
+            forwardQuery = sanitizedQuery;
+            forwardLen = cleanLen;
+        }
+    }
+
+    bool ok = DnsTransport::forward(forwardQuery, forwardLen, upstream,
                                     cfgCopy.verifyTlsCert,
                                     cfgCopy.tlsFragmentEnabled,
                                     cfgCopy.tlsFragmentSize, resp);
     if (!ok && running_.load()) {
         // Retry once (transient TCP/TLS/DPI reset); if fragmented failed, retry without fragmentation.
-        ok = DnsTransport::forward(query, queryLen, upstream,
+        ok = DnsTransport::forward(forwardQuery, forwardLen, upstream,
                                    cfgCopy.verifyTlsCert,
                                    false,
                                    cfgCopy.tlsFragmentSize, resp);
     }
     if (ok && running_.load()) {
+        if (info.qnameLen > 0) {
+            uint8_t refusedBuf[veildns::kMaxDnsMsgLen];
+            size_t refusedLen = 0;
+            const std::string_view qnameView(info.qname, info.qnameLen);
+            if (router_.checkAndBlockRebinding(qnameView, info.qtype, query, queryLen,
+                                               resp.data(), resp.size(), nowEpochSec(),
+                                               refusedBuf, sizeof(refusedBuf), refusedLen)) {
+                logEvent("! DNS Rebinding blocked: " + std::string(qnameView));
+                if (refusedLen > 0) {
+                    sendto(s, reinterpret_cast<const char*>(refusedBuf), static_cast<int>(refusedLen), 0,
+                           reinterpret_cast<const sockaddr*>(clientAddr.data()), static_cast<int>(clientAddr.size()));
+                }
+                return;
+            }
+        }
         if (action == veildns::RouteAction::ForwardAi && info.qtype == veildns::kDnsTypeA && cbCopy) {
             uint32_t ips[16] = {};
             uint32_t minTtl = 300;

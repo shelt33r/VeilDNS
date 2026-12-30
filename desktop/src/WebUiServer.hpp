@@ -23,6 +23,7 @@ public:
     void stop();
 
     void startProtection();
+    bool startProtection(std::string& outError);
     void stopProtection();
 
 private:

@@ -1,5 +1,6 @@
 #include "WarpDesktop.hpp"
 #include "DnsCore/DnsCore_CAPI.h"
+#include "DnsCore/WarpSession.hpp"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -45,7 +46,11 @@ std::string serializeCreds(const DesktopWarpCredentials& c) {
         << c.endpointHost << "\n"
         << c.endpointPort << "\n"
         << c.assignedIpv4 << "\n"
-        << c.assignedIpv6;
+        << c.assignedIpv6 << "\n"
+        << c.presharedKeyB64 << "\n"
+        << c.allowedIps << "\n"
+        << c.mtu << "\n"
+        << (c.isCustom ? "1" : "0");
     return oss.str();
 }
 
@@ -66,6 +71,13 @@ bool deserializeCreds(const std::string& text, DesktopWarpCredentials& out) {
     if (out.endpointPort <= 0) out.endpointPort = 2408;
     out.assignedIpv4 = lines[8].empty() ? "172.16.0.2" : lines[8];
     if (lines.size() >= 10) out.assignedIpv6 = lines[9];
+    if (lines.size() >= 11) out.presharedKeyB64 = lines[10];
+    if (lines.size() >= 12 && !lines[11].empty()) out.allowedIps = lines[11];
+    if (lines.size() >= 13) {
+        const int m = std::atoi(lines[12].c_str());
+        out.mtu = (m >= 1200 && m <= 1500) ? m : 1280;
+    }
+    if (lines.size() >= 14) out.isCustom = (lines[13] == "1");
     return !out.privateKeyB64.empty() && !out.peerPublicKeyB64.empty();
 }
 
@@ -122,6 +134,36 @@ bool WarpDesktop::loadCredentialsDpapi(DesktopWarpCredentials& outCreds) {
 
 bool WarpDesktop::clearCredentials() {
     return DeleteFileA(credentialsFilePath().c_str()) != 0;
+}
+
+bool WarpDesktop::importCustomWireGuardConf(const std::string& confText,
+                                            DesktopWarpCredentials& outCreds,
+                                            std::string& outError) {
+    veildns::warp::WireGuardConfig parsed;
+    if (!veildns::warp::parseWireGuardConfig(confText, parsed)) {
+        outError = "Invalid WireGuard .conf (need [Interface] PrivateKey and [Peer] PublicKey + Endpoint)";
+        return false;
+    }
+
+    DesktopWarpCredentials creds;
+    creds.privateKeyB64 = parsed.privateKey;
+    creds.peerPublicKeyB64 = parsed.publicKey;
+    creds.presharedKeyB64 = parsed.presharedKey;
+    creds.reservedB64.clear(); // Standard WireGuard uses 0,0,0 reserved bytes
+    creds.endpointHost = parsed.endpointHost;
+    creds.endpointPort = parsed.endpointPort;
+    creds.assignedIpv4 = parsed.addressIpv4;
+    creds.assignedIpv6 = parsed.addressIpv6;
+    creds.allowedIps = parsed.allowedIps;
+    creds.mtu = parsed.mtu;
+    creds.isCustom = true;
+
+    if (!saveCredentialsDpapi(creds)) {
+        outError = "Failed to save WireGuard credentials with Windows DPAPI";
+        return false;
+    }
+    outCreds = std::move(creds);
+    return true;
 }
 
 bool WarpDesktop::generateKeypair(std::vector<uint8_t>& outPriv32, std::vector<uint8_t>& outPub32) {

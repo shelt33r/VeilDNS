@@ -395,12 +395,24 @@ std::string configToJson(const DesktopConfig& cfg) {
         << "  \"selectedAdapter\": \"" << jsonEscape(cfg.selectedAdapter) << "\",\n"
         << "  \"verifyTlsCert\": " << (cfg.verifyTlsCert ? "true" : "false") << ",\n"
         << "  \"disableBrowserDoh\": " << (cfg.disableBrowserDoh ? "true" : "false") << ",\n"
+        << "  \"blockWebRtcLeak\": " << (cfg.blockWebRtcLeak ? "true" : "false") << ",\n"
+        << "  \"dnsRebindingProtection\": " << (cfg.dnsRebindingProtection ? "true" : "false") << ",\n"
         << "  \"blockQuicFirewall\": " << (cfg.blockQuicFirewall ? "true" : "false") << ",\n"
         << "  \"minimizeToTray\": " << (cfg.minimizeToTray ? "true" : "false") << ",\n"
         << "  \"autostart\": " << (cfg.autostart ? "true" : "false") << ",\n"
         << "  \"warpEnabled\": " << (cfg.warpEnabled ? "true" : "false") << ",\n"
         << "  \"warpRoutingMode\": \"" << jsonEscape(cfg.warpRoutingMode) << "\",\n"
         << "  \"warpMtu\": " << cfg.warpMtu << ",\n"
+        << "  \"wgProvider\": \"" << jsonEscape(cfg.wgProvider) << "\",\n"
+        << "  \"customWireGuard\": {\n"
+        << "    \"privateKey\": \"" << jsonEscape(cfg.customWireGuard.privateKey) << "\",\n"
+        << "    \"address\": \"" << jsonEscape(cfg.customWireGuard.address) << "\",\n"
+        << "    \"publicKey\": \"" << jsonEscape(cfg.customWireGuard.publicKey) << "\",\n"
+        << "    \"presharedKey\": \"" << jsonEscape(cfg.customWireGuard.presharedKey) << "\",\n"
+        << "    \"endpoint\": \"" << jsonEscape(cfg.customWireGuard.endpoint) << "\",\n"
+        << "    \"allowedIps\": \"" << jsonEscape(cfg.customWireGuard.allowedIps) << "\",\n"
+        << "    \"mtu\": " << cfg.customWireGuard.mtu << "\n"
+        << "  },\n"
         << "  \"aiUpstreamId\": \"" << jsonEscape(cfg.aiUpstreamId) << "\",\n"
         << "  \"customAiUpstream\": " << upstreamToJson(cfg.customAiUpstream) << ",\n"
         << "  \"defaultUpstreamId\": \"" << jsonEscape(cfg.defaultUpstreamId) << "\",\n"
@@ -437,6 +449,8 @@ bool configFromJson(const std::string& json, DesktopConfig& outCfg) {
     jsonExtractString(json, "selectedAdapter", c.selectedAdapter);
     jsonExtractBool(json, "verifyTlsCert", c.verifyTlsCert);
     jsonExtractBool(json, "disableBrowserDoh", c.disableBrowserDoh);
+    jsonExtractBool(json, "blockWebRtcLeak", c.blockWebRtcLeak);
+    jsonExtractBool(json, "dnsRebindingProtection", c.dnsRebindingProtection);
     jsonExtractBool(json, "blockQuicFirewall", c.blockQuicFirewall);
     jsonExtractBool(json, "minimizeToTray", c.minimizeToTray);
     jsonExtractBool(json, "autostart", c.autostart);
@@ -447,6 +461,8 @@ bool configFromJson(const std::string& json, DesktopConfig& outCfg) {
     }
     jsonExtractInt(json, "warpMtu", c.warpMtu);
     if (c.warpMtu < 1200 || c.warpMtu > 1500) c.warpMtu = 1280;
+    jsonExtractString(json, "wgProvider", c.wgProvider);
+    if (c.wgProvider != "custom") c.wgProvider = "warp";
 
     jsonExtractString(json, "aiUpstreamId", c.aiUpstreamId);
     if (c.aiUpstreamId == "comss" || c.aiUpstreamId.empty()) {
@@ -468,6 +484,18 @@ bool configFromJson(const std::string& json, DesktopConfig& outCfg) {
     }
     if (extractObjectBlock(json, "customDefaultUpstream", block)) {
         parseUpstreamFromBlock(block, c.customDefaultUpstream);
+    }
+    if (extractObjectBlock(json, "customWireGuard", block)) {
+        jsonExtractString(block, "privateKey", c.customWireGuard.privateKey);
+        jsonExtractString(block, "address", c.customWireGuard.address);
+        jsonExtractString(block, "publicKey", c.customWireGuard.publicKey);
+        jsonExtractString(block, "presharedKey", c.customWireGuard.presharedKey);
+        jsonExtractString(block, "endpoint", c.customWireGuard.endpoint);
+        jsonExtractString(block, "allowedIps", c.customWireGuard.allowedIps);
+        jsonExtractInt(block, "mtu", c.customWireGuard.mtu);
+        if (c.customWireGuard.mtu < 1200 || c.customWireGuard.mtu > 1500) {
+            c.customWireGuard.mtu = 1280;
+        }
     }
 
     std::vector<std::string> arr;

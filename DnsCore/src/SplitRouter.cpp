@@ -51,6 +51,40 @@ static const char* const kDefaultAiDomains[] = {
     "udio.com"
 };
 
+bool endsWithAsciiNoCase(std::string_view str, std::string_view suffix) {
+    if (str.size() < suffix.size()) return false;
+    const size_t offset = str.size() - suffix.size();
+    for (size_t i = 0; i < suffix.size(); ++i) {
+        char a = str[offset + i];
+        char b = suffix[i];
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+bool isLocalDomain(std::string_view domain) {
+    while (!domain.empty() && domain.back() == '.') {
+        domain.remove_suffix(1);
+    }
+    if (domain.empty()) return true;
+    // Unqualified single-label hostnames (e.g. "router", "nas")
+    if (domain.find('.') == std::string_view::npos) return true;
+    static constexpr std::string_view kLocalSuffixes[] = {
+        ".local",
+        ".lan",
+        ".home",
+        ".arpa",
+        ".internal",
+        ".localhost"
+    };
+    for (const auto suffix : kLocalSuffixes) {
+        if (endsWithAsciiNoCase(domain, suffix)) return true;
+    }
+    return endsWithAsciiNoCase(domain, "localhost") && domain.size() == 9;
+}
+
 } // namespace
 
 SplitRouter::SplitRouter(size_t cacheCapacity)
@@ -308,6 +342,56 @@ void SplitRouter::clearCache() {
     cache_.clear();
 }
 
+bool SplitRouter::checkAndBlockRebinding(std::string_view domain,
+                                         uint16_t qtype,
+                                         const uint8_t* queryDns,
+                                         size_t queryDnsLen,
+                                         const uint8_t* dnsResp,
+                                         size_t dnsRespLen,
+                                         uint64_t nowSec,
+                                         uint8_t* outDns,
+                                         size_t outDnsCap,
+                                         size_t& outDnsLen) {
+    outDnsLen = 0;
+    if (!queryDns || !dnsResp || !outDns || dnsRespLen < 12) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!config_.dnsRebindingProtection) {
+            return false;
+        }
+        if (isLocalDomain(domain) || whitelist_.matches(domain)) {
+            return false;
+        }
+    }
+
+    if (!responseContainsPrivateIp(dnsResp, dnsRespLen)) {
+        return false;
+    }
+
+    DnsQueryInfo info;
+    if (!parseDnsMessage(queryDns, queryDnsLen, info)) {
+        return false;
+    }
+    if (!buildRefusedDnsResponse(queryDns, queryDnsLen, info, outDns, outDnsCap, outDnsLen)) {
+        return false;
+    }
+
+    char logDomain[kMaxDnsNameLen] = {};
+    const size_t copyLen = domain.size() < (kMaxDnsNameLen - 1) ? domain.size() : (kMaxDnsNameLen - 1);
+    if (copyLen > 0) {
+        std::memcpy(logDomain, domain.data(), copyLen);
+    }
+    logDomain[copyLen] = '\0';
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++rebindBlocked_;
+    pushLogLocked(nowSec, logDomain, qtype != 0 ? qtype : info.qtype, RouteAction::BlockRebind);
+    return true;
+}
+
 size_t SplitRouter::recordResolvedIps(std::string_view domain,
                                       const uint8_t* dnsResp,
                                       size_t dnsRespLen,
@@ -381,6 +465,7 @@ RouterStats SplitRouter::getStats() const {
     s.antiLeakBlocked = antiLeakBlocked_;
     s.cacheHits = cacheHits_;
     s.whitelistHits = whitelistHits_;
+    s.rebindBlocked = rebindBlocked_;
     s.domainCount = adblock_.entryCount();
     s.aiDomainCount = aiDomains_.entryCount();
     s.whitelistCount = whitelist_.entryCount();
