@@ -371,7 +371,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let nowSec = UInt64(Date().timeIntervalSince1970)
             let ttl = Self.extractMinTtl(dnsResp, defaultTtl: 60, maxTtl: 3600)
             if ttl > 0 {
-                bridge.cachePutDomain(q.domain, qtype: UInt16(q.qtype), qclass: 1, dnsResp: dnsResp, ttlSec: UInt32(ttl), nowSec: nowSec)
+                bridge.cachePutDomain(q.domain, qtype: UInt16(q.qtype), qclass: 1, response: dnsResp, ttlSec: UInt32(ttl), nowSec: nowSec)
             }
         }
         if ipVersion == 4, let replyPacket = Self.wrapIpv4UdpReply(req: packet, ipHeaderLen: ipHeaderLen, dnsResp: dnsResp) {

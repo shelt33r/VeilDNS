@@ -1,11 +1,11 @@
 #include "DnsCore/IpRouteTable.hpp"
 
-#include <cstring>
-
 namespace veildns {
 
 void IpRouteTable::clear() {
-    std::memset(slots_, 0, sizeof(slots_));
+    for (Slot& s : slots_) {
+        s = Slot{};
+    }
     count_ = 0;
 }
 

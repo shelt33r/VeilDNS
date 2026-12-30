@@ -1,7 +1,15 @@
 # VeilDNS
 ![VeilDNS](.github/assets/header.png)
 
-**Русский** | [English](README.en.md)
+<p align="center"><b>Русский</b> | <a href="README.en.md">English</a></p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Android-API%2028--35-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" />
+  <img src="https://img.shields.io/badge/iOS-16.0%2B-000000?style=flat-square&logo=apple&logoColor=white" alt="iOS" />
+  <img src="https://img.shields.io/badge/Windows-x64%20Wintun-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows" />
+  <img src="https://img.shields.io/badge/Core-C%2B%2B17-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="C++17" />
+  <img src="https://img.shields.io/badge/WARP-WireGuard-F38020?style=flat-square&logo=cloudflare&logoColor=white" alt="Cloudflare WARP" />
+</p>
 
 Кроссплатформенный локальный DNS-роутер, блокировщик рекламы и умный раздельный DNS (DoH / DoT) с анти-DPI защитой для доступа к нейросетям на базе единого нативного C++17 ядра **`DnsCore`**.
 
@@ -14,13 +22,13 @@
 - **Анти-DPI защита**: Bootstrap IP (прямое подключение к DoH/DoT в обход DNS провайдера), нарезка `TLS ClientHello` по 3 байта, поддержка портов `:443`, `:8443`, `:853`.
 - **Встроенные AI-домены и автообновление**: базовый список AI-сервисов (автоматически с `*.`) + опциональные категории из `v2fly/domain-list-community` (`openai`, `anthropic`, `google-deepmind`, `perplexity`, `xai`, `cursor`, `github-copilot`, `windsurf`, `huggingface`, `poe`, `groq`).
 - **Встроенные серверы**: MagicDNS DoH (`https://dns.magicdns.ru/dns-query`, по умолчанию), AdGuard Unfiltered, ControlD Uncensored, проверенные DoH-резолверы (включая Lunemi DoH), Cloudflare, Google, Quad9, System DNS + Custom DoH/DoT.
-- **Опциональный Cloudflare WARP (WireGuard)**: выключен по умолчанию (zero-overhead без keepalive), компактный нативный C++17 `X25519` / `ChaCha20-Poly1305` / `Noise_IKpsk2` модуль, динамический Split-Routing (только иностранные домены или Global с исключением `.by`/`.ru` и локальных подсетей), `MTU = 1280`, отображение узла Cloudflare (`WAW` / `FRA` и т.д.).
+- **Опциональный Cloudflare WARP (WireGuard)**: выключен по умолчанию (zero-overhead без сокетов и keepalive), компактный нативный C++17 `X25519` / `BLAKE2s` / `ChaCha20-Poly1305` / `Noise_IKpsk2` модуль, режимы `split` / `global` (с исключением `.by`/`.ru` и локальных подсетей) / `warp_only`, `MTU = 1280`, отображение узла Cloudflare (`WAW` / `FRA` и т.д.) и защищённое хранилище ключей (Android Keystore AES-256-GCM, iOS Keychain, Windows DPAPI).
 - **Проверка задержки по запросу**: кнопка «Проверить задержку» для разового замера пинга серверов без фоновых опросов.
 - **Списки AdBlock**: AdGuard DNS Filter, OISD Small, StevenBlack Hosts + ручные правила.
 - **Экономия ресурсов**: живой лог DNS в кольцевом буфере RAM (200 записей), опрашивается только при открытой вкладке «Журнал», плюс тумблер полного отключения журналирования.
 - **Android**: локальный `VpnService` (только `10.111.111.1/32`, минимальный расход АКБ), Split Tunneling, `QuickSettingsTileService`, Jetpack Compose Material 3 (RU/EN, OLED).
 - **iOS**: двухрежимная архитектура — `PacketTunnel Extension` (полный режим с C++17 `DnsCore`) + автоматический fallback на системный `NEDNSSettingsManager` при sideloading без entitlement.
-- **Windows Desktop**: нативный `VeilDNS.exe` (~560 КБ, без Electron и .NET) с системным треем, локальным DNS-прокси (`127.0.0.1:53` + `[::1]:53`), выбором сетевого адаптера, политикой отключения DoH браузеров и опциональной блокировкой `UDP:443 QUIC`.
+- **Windows Desktop**: нативный `VeilDNS.exe` (без Electron и .NET) с системным треем, локальным DNS-прокси (`127.0.0.1:53` + `[::1]:53`), поддержкой туннеля **Wintun** для WARP, выбором сетевого адаптера, политикой отключения DoH браузеров, опциональной блокировкой `UDP:443 QUIC` и дедупликацией быстрых правил с подсветкой активного списка в логах.
 - **Единый конфиг**: «Копировать конфиг» / «Вставить конфиг» (`veildns://<base64>` / JSON), совместимый между Android, iOS и Windows.
 
 ---

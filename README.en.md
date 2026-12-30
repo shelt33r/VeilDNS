@@ -1,7 +1,15 @@
 # VeilDNS
 ![VeilDNS](.github/assets/header.png)
 
-[Русский](README.md) | **English**
+<p align="center"><a href="README.md">Русский</a> | <b>English</b></p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Android-API%2028--35-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" />
+  <img src="https://img.shields.io/badge/iOS-16.0%2B-000000?style=flat-square&logo=apple&logoColor=white" alt="iOS" />
+  <img src="https://img.shields.io/badge/Windows-x64%20Wintun-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows" />
+  <img src="https://img.shields.io/badge/Core-C%2B%2B17-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="C++17" />
+  <img src="https://img.shields.io/badge/WARP-WireGuard-F38020?style=flat-square&logo=cloudflare&logoColor=white" alt="Cloudflare WARP" />
+</p>
 
 Cross-platform local DNS router, ad blocker, and smart split-DNS (DoH / DoT) with anti-DPI protection for AI services, powered by a single native C++17 core (**`DnsCore`**).
 
@@ -14,13 +22,13 @@ Cross-platform local DNS router, ad blocker, and smart split-DNS (DoH / DoT) wit
 - **Anti-DPI protection**: Bootstrap IP direct connect (bypasses ISP DNS), 3-byte `TLS ClientHello` fragmentation, `:443` / `:8443` / `:853` port support & probing.
 - **Built-in AI domains & auto-update**: default AI services list (wildcard `*.` enabled automatically) + optional categories from `v2fly/domain-list-community` (`openai`, `anthropic`, `google-deepmind`, `perplexity`, `xai`, `cursor`, `github-copilot`, `windsurf`, `huggingface`, `poe`, `groq`).
 - **Built-in DNS upstreams**: MagicDNS DoH (`https://dns.magicdns.ru/dns-query`, default), AdGuard Unfiltered, ControlD Uncensored, verified community DoH resolvers (including Lunemi DoH), Cloudflare, Google, Quad9, System DNS + Custom DoH/DoT.
-- **Optional Cloudflare WARP (WireGuard)**: disabled by default (zero overhead, no keepalives), compact native C++17 `X25519` / `ChaCha20-Poly1305` / `Noise_IKpsk2` module, dynamic Split-Routing (foreign/split domains or Global excluding `.by`/`.ru` and local subnets), `MTU = 1280`, Cloudflare PoP node indicator (`WAW` / `FRA`, etc.).
+- **Optional Cloudflare WARP (WireGuard)**: disabled by default (zero overhead, no sockets or keepalives), compact native C++17 `X25519` / `BLAKE2s` / `ChaCha20-Poly1305` / `Noise_IKpsk2` module, `split` / `global` (excluding `.by`/`.ru` and local subnets) / `warp_only` modes, `MTU = 1280`, Cloudflare PoP node indicator (`WAW` / `FRA`, etc.), and secure platform credential storage (Android Keystore AES-256-GCM, iOS Keychain, Windows DPAPI).
 - **On-demand latency check**: *Ping Servers* button performs a single round-trip measurement on user tap with no background polling.
 - **AdBlock filter lists**: AdGuard DNS Filter, OISD Small, StevenBlack Hosts + custom rules.
 - **Battery-friendly logging**: fixed 200-entry RAM ring buffer, polled only while the Logs tab is active, plus a toggle to disable DNS logging completely.
 - **Android**: `VpnService` routing only `10.111.111.1/32` (minimal battery impact), per-app Split Tunneling, `QuickSettingsTileService`, Jetpack Compose Material 3 (RU/EN, OLED).
 - **iOS**: dual-mode `PacketTunnel Extension` (full C++17 `DnsCore`) + automatic `NEDNSSettingsManager` DoH/DoT fallback for sideloaded builds.
-- **Windows Desktop**: native `VeilDNS.exe` (~560 KB, no Electron or .NET) with system tray, local DNS proxy (`127.0.0.1:53` + `[::1]:53`), adapter selector, browser DoH policy toggle, and optional `UDP:443 QUIC` firewall blocking.
+- **Windows Desktop**: native `VeilDNS.exe` (no Electron or .NET) with system tray, local DNS proxy (`127.0.0.1:53` + `[::1]:53`), **Wintun** tunnel support for WARP, adapter selector, browser DoH policy toggle, optional `UDP:443 QUIC` firewall blocking, and deduplicated quick rules with active-list highlighting in logs.
 - **Unified config format**: copy/paste JSON or `veildns://<base64>` compatible across Android, iOS, and Windows.
 
 ---
