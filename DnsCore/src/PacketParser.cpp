@@ -161,13 +161,17 @@ bool parseDnsMessage(const uint8_t* dnsData, size_t dnsLen, DnsQueryInfo& outInf
         return false;
     }
 
+    const uint16_t flags = readBe16(dnsData + 2);
+    if ((flags & 0x8000u) != 0) {
+        return false; // Reject DNS responses passed as queries
+    }
     const uint16_t qdCount = readBe16(dnsData + 4);
     if (qdCount == 0) {
         return false;
     }
 
     outInfo.txId = readBe16(dnsData);
-    outInfo.flags = readBe16(dnsData + 2);
+    outInfo.flags = flags;
 
     size_t nextOffset = 0;
     if (!decodeDnsName(dnsData, dnsLen, 12, outInfo.qname, kMaxDnsNameLen, outInfo.qnameLen, nextOffset)) {
@@ -197,7 +201,14 @@ bool parseIpUdpDnsQuery(const uint8_t* packet, size_t packetLen, DnsQueryInfo& o
             return false;
         }
         const uint16_t totalLen = readBe16(packet + 2);
-        const size_t effectiveLen = (totalLen >= ihl + 8 && totalLen <= packetLen) ? totalLen : packetLen;
+        if (totalLen > 0 && (totalLen < ihl + 8 || totalLen > packetLen)) {
+            return false; // Truncated or malformed IPv4 packet
+        }
+        const uint16_t fragField = readBe16(packet + 6);
+        if ((fragField & 0x3FFFu) != 0) {
+            return false; // Reject fragmented IPv4 packets (MF bit or non-zero offset)
+        }
+        const size_t effectiveLen = (totalLen >= ihl + 8) ? totalLen : packetLen;
         if (packet[9] != 17) { // UDP
             return false;
         }
@@ -228,7 +239,10 @@ bool parseIpUdpDnsQuery(const uint8_t* packet, size_t packetLen, DnsQueryInfo& o
         if (nextHeader != 17) { // Direct UDP (no extension headers)
             return false;
         }
-        const size_t effectiveLen = (40u + payloadLen <= packetLen && payloadLen >= 8) ? (40u + payloadLen) : packetLen;
+        if (payloadLen < 8 || 40u + payloadLen > packetLen) {
+            return false; // Truncated IPv6 packet
+        }
+        const size_t effectiveLen = 40u + payloadLen;
         outInfo.ipVersion = 6;
         outInfo.ipHeaderLen = 40;
         std::memcpy(outInfo.srcIp, packet + 8, 16);
@@ -461,7 +475,7 @@ uint32_t extractMinTtl(const uint8_t* dnsResp, size_t dnsRespLen, uint32_t defau
     if (minTtl > maxTtl) {
         return maxTtl;
     }
-    return minTtl == 0 ? 1u : minTtl;
+    return minTtl;
 }
 
 size_t extractIpv4Answers(const uint8_t* dnsResp,

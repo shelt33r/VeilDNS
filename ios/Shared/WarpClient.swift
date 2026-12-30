@@ -58,9 +58,23 @@ enum WarpClient {
         let peer = peers?.first
         let peerPub = (peer?["public_key"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? defaultPeerPub
         let rawHost = ((peer?["endpoint"] as? [String: Any])?["host"] as? String) ?? ""
-        let hostParts = rawHost.split(separator: ":")
-        let host = hostParts.first.map(String.init) ?? VeilDefaults.warpDefaultEndpoint
-        let port = hostParts.count > 1 ? (Int(hostParts[1]) ?? VeilDefaults.warpDefaultPort) : VeilDefaults.warpDefaultPort
+        let host: String
+        let port: Int
+        if rawHost.hasPrefix("["), let closeIdx = rawHost.firstIndex(of: "]") {
+            host = String(rawHost[rawHost.index(after: rawHost.startIndex)..<closeIdx])
+            let after = rawHost[rawHost.index(after: closeIdx)...]
+            if after.hasPrefix(":"), let p = Int(after.dropFirst()) {
+                port = p
+            } else {
+                port = VeilDefaults.warpDefaultPort
+            }
+        } else if let colonIdx = rawHost.lastIndex(of: ":") {
+            host = String(rawHost[..<colonIdx])
+            port = Int(rawHost[rawHost.index(after: colonIdx)...]) ?? VeilDefaults.warpDefaultPort
+        } else {
+            host = rawHost.isEmpty ? VeilDefaults.warpDefaultEndpoint : rawHost
+            port = VeilDefaults.warpDefaultPort
+        }
 
         let addrs = (cfg["interface"] as? [String: Any])?["addresses"] as? [String: Any]
         let v4 = (addrs?["v4"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "172.16.0.2"

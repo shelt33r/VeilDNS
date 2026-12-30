@@ -194,7 +194,7 @@ struct DomainsView: View {
 
                 if !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(filteredAiDomains, id: \.self) { domain in
+                        ForEach(Array(filteredAiDomains.enumerated()), id: \.offset) { _, domain in
                             Text(domain)
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundColor(.white)
@@ -298,9 +298,22 @@ struct DomainsView: View {
 
                 // AdBlock Lists
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(s.adblockLists)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(.white)
+                    HStack {
+                        Text(s.adblockLists)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button {
+                            Task {
+                                let count = await controller.downloadEnabledAdBlockLists()
+                                controller.showBanner("\(s.adblockLists): \(count)")
+                            }
+                        } label: {
+                            Text(s.isRu ? "Обновить" : "Update")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(VeilTheme.accent)
+                        }
+                    }
                     ForEach(controller.config.adBlockLists) { list in
                         Toggle(list.name, isOn: Binding(
                             get: { list.enabled },

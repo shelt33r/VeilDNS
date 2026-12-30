@@ -270,7 +270,7 @@ public:
         return true;
     }
 
-    bool readAll(std::vector<uint8_t>& out, size_t maxBytes = 65536) {
+    bool readAll(std::vector<uint8_t>& out, size_t maxBytes = 65536, bool stopWhenDotComplete = false) {
         out.clear();
         std::vector<uint8_t> raw;
         uint8_t tmp[4096];
@@ -303,6 +303,10 @@ public:
                         const uint8_t* p = static_cast<const uint8_t*>(bufs[i].pvBuffer);
                         out.insert(out.end(), p, p + bufs[i].cbBuffer);
                     }
+                }
+                if (stopWhenDotComplete && out.size() >= 2) {
+                    const size_t expected = (static_cast<size_t>(out[0]) << 8) | out[1];
+                    if (out.size() >= 2 + expected) return true;
                 }
                 size_t extra = 0;
                 for (int i = 1; i < 4; ++i) {
@@ -396,7 +400,7 @@ bool DnsTransport::forward(const uint8_t* dnsQuery,
         if (!tls.write(frame.data(), frame.size())) return false;
 
         std::vector<uint8_t> resp;
-        if (!tls.readAll(resp, 4096) || resp.size() < 14) return false;
+        if (!tls.readAll(resp, 4096, true) || resp.size() < 14) return false;
         size_t dnsLen = (static_cast<size_t>(resp[0]) << 8) | resp[1];
         if (resp.size() < 2 + dnsLen) return false;
         outResp.assign(resp.begin() + 2, resp.begin() + 2 + dnsLen);
@@ -424,11 +428,62 @@ bool DnsTransport::forward(const uint8_t* dnsQuery,
     std::string_view sv(reinterpret_cast<const char*>(httpResp.data()), httpResp.size());
     size_t sep = sv.find("\r\n\r\n");
     if (sep == std::string_view::npos) return false;
-    if (sv.substr(0, sep).find(" 200 ") == std::string_view::npos) return false;
+    std::string_view hdrView = sv.substr(0, sep);
+    if (hdrView.find(" 200 ") == std::string_view::npos) return false;
 
     size_t bodyStart = sep + 4;
+    if (bodyStart >= httpResp.size()) return false;
+
+    // Decode Transfer-Encoding: chunked if present (case-insensitive substring check)
+    std::string hdrLower(hdrView);
+    for (char& ch : hdrLower) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    if (hdrLower.find("transfer-encoding:") != std::string::npos &&
+        hdrLower.find("chunked") != std::string::npos) {
+        outResp.clear();
+        size_t pos = bodyStart;
+        while (pos < httpResp.size()) {
+            size_t lineEnd = sv.find("\r\n", pos);
+            if (lineEnd == std::string_view::npos) break;
+            size_t chunkSize = 0;
+            for (size_t i = pos; i < lineEnd; ++i) {
+                char c = sv[i];
+                if (c == ';') break;
+                if (c >= '0' && c <= '9') chunkSize = (chunkSize << 4) | static_cast<size_t>(c - '0');
+                else if (c >= 'a' && c <= 'f') chunkSize = (chunkSize << 4) | static_cast<size_t>(10 + c - 'a');
+                else if (c >= 'A' && c <= 'F') chunkSize = (chunkSize << 4) | static_cast<size_t>(10 + c - 'A');
+                else break;
+            }
+            pos = lineEnd + 2;
+            if (chunkSize == 0) break;
+            if (pos + chunkSize > httpResp.size()) return false;
+            outResp.insert(outResp.end(), httpResp.begin() + pos, httpResp.begin() + pos + chunkSize);
+            pos += chunkSize;
+            if (pos + 2 <= httpResp.size() && httpResp[pos] == '\r' && httpResp[pos + 1] == '\n') pos += 2;
+        }
+        return outResp.size() >= 12;
+    }
+
     if (bodyStart + 12 > httpResp.size()) return false;
-    outResp.assign(httpResp.begin() + bodyStart, httpResp.end());
+    size_t bodyLen = httpResp.size() - bodyStart;
+    size_t clPos = hdrLower.find("content-length:");
+    if (clPos != std::string::npos) {
+        size_t valPos = clPos + 15;
+        while (valPos < hdrLower.size() && (hdrLower[valPos] == ' ' || hdrLower[valPos] == '\t')) ++valPos;
+        size_t parsedLen = 0;
+        bool hasDigit = false;
+        while (valPos < hdrLower.size() && hdrLower[valPos] >= '0' && hdrLower[valPos] <= '9') {
+            hasDigit = true;
+            parsedLen = parsedLen * 10 + static_cast<size_t>(hdrLower[valPos] - '0');
+            ++valPos;
+        }
+        if (hasDigit && parsedLen <= bodyLen) {
+            bodyLen = parsedLen;
+        }
+    }
+    if (bodyLen < 12) return false;
+    outResp.assign(httpResp.begin() + bodyStart, httpResp.begin() + bodyStart + bodyLen);
     return true;
 }
 

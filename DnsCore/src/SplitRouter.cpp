@@ -198,10 +198,11 @@ RouteAction SplitRouter::evaluateLocked(const uint8_t* dnsData,
         return RouteAction::Drop;
     }
 
-    // 3. AI Split-DNS Router + Anti-Leak (AAAA / SVCB / HTTPS)
+    // 3. AI Split-DNS Router + Anti-Leak (AAAA / SVCB / HTTPS / ANY)
     if (config_.aiSplitEnabled && aiDomains_.matches(domain)) {
         if (config_.antiLeakEnabled &&
-            (info.qtype == kDnsTypeAAAA || info.qtype == kDnsTypeSVCB || info.qtype == kDnsTypeHTTPS)) {
+            (info.qtype == kDnsTypeAAAA || info.qtype == kDnsTypeSVCB ||
+             info.qtype == kDnsTypeHTTPS || info.qtype == kDnsTypeANY)) {
             if (buildNoErrorEmptyDnsResponse(dnsData, dnsLen, info, outDns, outDnsCap, outDnsLen)) {
                 ++antiLeakBlocked_;
                 pushLogLocked(nowSec, info.qname, info.qtype, RouteAction::BlockAntiLeak);
@@ -387,6 +388,8 @@ RouterStats SplitRouter::getStats() const {
                     aiDomains_.memoryUsageBytes() +
                     whitelist_.memoryUsageBytes() +
                     cache_.memoryUsageBytes() +
+                    sizeof(warpRoutes_) +
+                    sizeof(directExclusions_) +
                     sizeof(logRing_);
     s.cacheEntries = cache_.size();
     return s;

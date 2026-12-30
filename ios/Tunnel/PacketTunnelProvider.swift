@@ -10,10 +10,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var lastFlush: TimeInterval = 0
     private var lastPersist: TimeInterval = 0
     private let stateLock = NSLock()
+    private let warpLock = NSLock()
     private var _running = false
     private var warpHandle: VeilWarpHandle?
     private var warpConnection: NWConnection?
     private var warpKeepaliveTimer: DispatchSourceTimer?
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathInterfaceType: NWInterface.InterfaceType?
     private let warpQueue = DispatchQueue(label: "dev.shelt33r.veildns.warp")
 
     private var isRunning: Bool {
@@ -49,6 +52,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
             self.isRunning = true
+            self.startPathMonitor()
             self.readPacketsLoop()
             if self.config.warpEnabled {
                 Task { await self.startWarpSessionIfNeeded() }
@@ -59,9 +63,34 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         isRunning = false
+        pathMonitor?.cancel()
+        pathMonitor = nil
         stopWarpSession()
         persistTelemetry(force: true)
         completionHandler()
+    }
+
+    private func startPathMonitor() {
+        pathMonitor?.cancel()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self = self, self.isRunning, path.status == .satisfied else { return }
+            let currentType: NWInterface.InterfaceType? =
+                path.usesInterfaceType(.wifi) ? .wifi :
+                path.usesInterfaceType(.cellular) ? .cellular :
+                path.usesInterfaceType(.wiredEthernet) ? .wiredEthernet : nil
+            if let prev = self.lastPathInterfaceType, let cur = currentType, prev != cur {
+                self.lastPathInterfaceType = cur
+                if self.config.warpEnabled {
+                    self.stopWarpSession()
+                    Task { await self.startWarpSessionIfNeeded() }
+                }
+            } else if self.lastPathInterfaceType == nil {
+                self.lastPathInterfaceType = currentType
+            }
+        }
+        monitor.start(queue: warpQueue)
+        pathMonitor = monitor
     }
 
     private func startWarpSessionIfNeeded() async {
@@ -91,11 +120,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         }
         guard let warp = handle else { return }
+        warpLock.lock()
         self.warpHandle = warp
+        warpLock.unlock()
 
         let portNum = NWEndpoint.Port(rawValue: UInt16(clamping: creds.endpointPort)) ?? 2408
         let conn = NWConnection(host: NWEndpoint.Host(creds.endpointHost), port: portNum, using: .udp)
+        warpLock.lock()
         self.warpConnection = conn
+        warpLock.unlock()
 
         conn.stateUpdateHandler = { [weak self] state in
             guard let self = self else { return }
@@ -110,8 +143,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         var ephSeed = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, 32, &ephSeed) == errSecSuccess else { return }
         var senderIdx: UInt32 = 1
-        _ = SecRandomCopyBytes(kSecRandomDefault, 4, &senderIdx)
-        if senderIdx == 0 { senderIdx = 1 }
+        if SecRandomCopyBytes(kSecRandomDefault, 4, &senderIdx) != errSecSuccess || senderIdx == 0 {
+            senderIdx = 1
+        }
 
         let now = Date().timeIntervalSince1970
         let sec = UInt64(max(0, now))
@@ -209,10 +243,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func stopWarpSession() {
         warpKeepaliveTimer?.cancel()
         warpKeepaliveTimer = nil
-        warpConnection?.cancel()
+        warpLock.lock()
+        let oldConn = warpConnection
+        let oldHandle = warpHandle
         warpConnection = nil
-        if let h = warpHandle {
-            warpHandle = nil
+        warpHandle = nil
+        warpLock.unlock()
+        oldConn?.cancel()
+        if let h = oldHandle {
             veildns_warp_destroy(h)
         }
     }
@@ -241,6 +279,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         bridge.setWhitelistText(config.whitelistDomains.joined(separator: "\n"))
         bridge.clearAdBlock()
         bridge.addAdBlockRulesText(VeilDefaults.baselineAdBlockRules)
+        let fetchedAd = store.loadAdBlockListRules()
+        if !fetchedAd.isEmpty {
+            bridge.addAdBlockRulesText(fetchedAd)
+        }
         if !config.customAdBlockRules.isEmpty {
             bridge.addAdBlockRulesText(config.customAdBlockRules.joined(separator: "\n"))
         }
@@ -325,9 +367,130 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         ) else { return }
 
         guard isRunning else { return }
+        if let q = Self.extractQuestion(dnsQuery) {
+            let nowSec = UInt64(Date().timeIntervalSince1970)
+            let ttl = Self.extractMinTtl(dnsResp, defaultTtl: 60, maxTtl: 3600)
+            if ttl > 0 {
+                bridge.cachePutDomain(q.domain, qtype: UInt16(q.qtype), qclass: 1, dnsResp: dnsResp, ttlSec: UInt32(ttl), nowSec: nowSec)
+            }
+        }
         if ipVersion == 4, let replyPacket = Self.wrapIpv4UdpReply(req: packet, ipHeaderLen: ipHeaderLen, dnsResp: dnsResp) {
             packetFlow.writePackets([replyPacket], withProtocols: [protocolNumber])
+        } else if ipVersion == 6, let replyPacket = Self.wrapIpv6UdpReply(req: packet, dnsResp: dnsResp) {
+            packetFlow.writePackets([replyPacket], withProtocols: [protocolNumber])
         }
+    }
+
+    private static func wrapIpv6UdpReply(req: Data, dnsResp: Data) -> Data? {
+        guard req.count >= 48 else { return nil }
+        let udpLen = 8 + dnsResp.count
+        guard udpLen <= 65535 else { return nil }
+        var out = Data(count: 40 + udpLen)
+        out[0] = 0x60
+        out[4] = UInt8((udpLen >> 8) & 0xFF)
+        out[5] = UInt8(udpLen & 0xFF)
+        out[6] = 17 // UDP
+        out[7] = 64 // Hop Limit
+        out.replaceSubrange(8..<24, with: req[24..<40])  // src = req dst
+        out.replaceSubrange(24..<40, with: req[8..<24])  // dst = req src
+        out[40] = req[42]; out[41] = req[43]             // srcPort = req dstPort
+        out[42] = req[40]; out[43] = req[41]             // dstPort = req srcPort
+        out[44] = UInt8((udpLen >> 8) & 0xFF)
+        out[45] = UInt8(udpLen & 0xFF)
+        out.replaceSubrange(48..<(48 + dnsResp.count), with: dnsResp)
+
+        // Compute RFC 2460 IPv6 UDP checksum over pseudo-header + UDP segment
+        var sum: UInt32 = 0
+        for i in stride(from: 8, to: 40, by: 2) {
+            sum += (UInt32(out[i]) << 8) | UInt32(out[i + 1])
+        }
+        sum += UInt32(udpLen)
+        sum += 17
+        var i = 40
+        while i + 1 < out.count {
+            sum += (UInt32(out[i]) << 8) | UInt32(out[i + 1])
+            i += 2
+        }
+        if i < out.count {
+            sum += UInt32(out[i]) << 8
+        }
+        while (sum >> 16) != 0 {
+            sum = (sum & 0xFFFF) + (sum >> 16)
+        }
+        var csum = ~UInt16(sum & 0xFFFF)
+        if csum == 0 { csum = 0xFFFF }
+        out[46] = UInt8((csum >> 8) & 0xFF)
+        out[47] = UInt8(csum & 0xFF)
+        return out
+    }
+
+    private static func extractQuestion(_ dns: Data) -> (domain: String, qtype: Int)? {
+        guard dns.count >= 12 else { return nil }
+        var offset = 12
+        var labels: [String] = []
+        while offset < dns.count {
+            let len = Int(dns[offset])
+            if len == 0 {
+                offset += 1
+                break
+            }
+            if (len & 0xC0) == 0xC0 {
+                offset += 2
+                break
+            }
+            offset += 1
+            guard offset + len <= dns.count else { return nil }
+            let slice = dns[offset..<(offset + len)]
+            guard let label = String(bytes: slice, encoding: .ascii) else { return nil }
+            labels.append(label.lowercased())
+            offset += len
+        }
+        guard !labels.isEmpty, offset + 2 <= dns.count else { return nil }
+        let qtype = (Int(dns[offset]) << 8) | Int(dns[offset + 1])
+        return (labels.joined(separator: "."), qtype)
+    }
+
+    private static func extractMinTtl(_ dns: Data, defaultTtl: Int, maxTtl: Int) -> Int {
+        guard dns.count >= 12 else { return defaultTtl }
+        let qdCount = (Int(dns[4]) << 8) | Int(dns[5])
+        let anCount = (Int(dns[6]) << 8) | Int(dns[7])
+        if anCount == 0 { return defaultTtl }
+        var offset = 12
+        for _ in 0..<qdCount {
+            while offset < dns.count {
+                let len = Int(dns[offset])
+                if len == 0 { offset += 1; break }
+                if (len & 0xC0) == 0xC0 { offset += 2; break }
+                offset += 1 + len
+            }
+            offset += 4
+            if offset > dns.count { return defaultTtl }
+        }
+        var minTtl = Int.max
+        var found = false
+        for _ in 0..<anCount {
+            while offset < dns.count {
+                let len = Int(dns[offset])
+                if len == 0 { offset += 1; break }
+                if (len & 0xC0) == 0xC0 { offset += 2; break }
+                offset += 1 + len
+            }
+            if offset + 10 > dns.count { break }
+            let ttlVal = (UInt32(dns[offset + 4]) << 24) |
+                (UInt32(dns[offset + 5]) << 16) |
+                (UInt32(dns[offset + 6]) << 8) |
+                UInt32(dns[offset + 7])
+            let rdLen = (Int(dns[offset + 8]) << 8) | Int(dns[offset + 9])
+            offset += 10
+            if offset + rdLen > dns.count { break }
+            offset += rdLen
+            let clamped = Int(min(ttlVal, UInt32(maxTtl)))
+            if !found || clamped < minTtl {
+                minTtl = clamped
+                found = true
+            }
+        }
+        return found ? minTtl : defaultTtl
     }
 
     private static func wrapIpv4UdpReply(req: Data, ipHeaderLen: Int, dnsResp: Data) -> Data? {

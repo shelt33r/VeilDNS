@@ -5,6 +5,8 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -16,6 +18,9 @@ class LocalDnsServer {
 public:
     LocalDnsServer();
     ~LocalDnsServer();
+
+    using AiResolvedCallback = std::function<void(const std::string&, const uint32_t*, size_t, uint32_t)>;
+    void setAiResolvedCallback(AiResolvedCallback cb);
 
     void applyConfig(const DesktopConfig& cfg, const std::string& extraAiRules, const std::string& extraAdRules);
     bool start(std::string& outError);
@@ -33,6 +38,7 @@ public:
     std::vector<veildns::LogEntry> getRecentLogs(size_t maxEntries = 100) const;
     std::vector<std::string> getEvents(size_t maxEvents = 120) const;
     std::string exportEventsText() const;
+    std::string testDomainRule(const std::string& domain, uint16_t qtype = 1) const;
 
 private:
     void serveLoop(uintptr_t sockHandle, bool isIpv6);
@@ -44,6 +50,7 @@ private:
     veildns::SplitRouter router_;
     mutable std::mutex cfgMutex_;
     DesktopConfig cfg_;
+    AiResolvedCallback aiResolvedCb_;
 
     std::atomic<bool> running_{false};
     std::atomic<bool> ipv6Listening_{false};
@@ -56,7 +63,7 @@ private:
     std::condition_variable workerCv_;
 
     mutable std::mutex eventMutex_;
-    std::vector<std::string> events_;
+    std::deque<std::string> events_;
 };
 
 } // namespace desktop

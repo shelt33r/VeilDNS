@@ -15,6 +15,15 @@ namespace veildns::desktop {
 
 namespace {
 
+std::string getExeDir() {
+    char buf[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return ".";
+    std::string path(buf, n);
+    const size_t slash = path.find_last_of("\\/");
+    return (slash == std::string::npos) ? "." : path.substr(0, slash);
+}
+
 std::string getAppDataDir() {
     char buf[MAX_PATH] = {};
     const DWORD n = GetEnvironmentVariableA("APPDATA", buf, MAX_PATH);
@@ -67,14 +76,16 @@ std::string WarpDesktop::credentialsFilePath() {
 }
 
 bool WarpDesktop::saveCredentialsDpapi(const DesktopWarpCredentials& creds) {
-    const std::string plain = serializeCreds(creds);
+    std::string plain = serializeCreds(creds);
     DATA_BLOB inBlob{};
-    inBlob.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()));
+    inBlob.pbData = reinterpret_cast<BYTE*>(plain.data());
     inBlob.cbData = static_cast<DWORD>(plain.size());
 
     DATA_BLOB outBlob{};
-    if (!CryptProtectData(&inBlob, L"VeilDNS WARP", nullptr, nullptr, nullptr,
-                          CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
+    const BOOL protectedOk = CryptProtectData(&inBlob, L"VeilDNS WARP", nullptr, nullptr, nullptr,
+                                              CRYPTPROTECT_UI_FORBIDDEN, &outBlob);
+    SecureZeroMemory(plain.data(), plain.size());
+    if (!protectedOk) {
         return false;
     }
 
@@ -99,10 +110,14 @@ bool WarpDesktop::loadCredentialsDpapi(DesktopWarpCredentials& outCreds) {
                             CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
         return false;
     }
-    const std::string plain(reinterpret_cast<const char*>(outBlob.pbData), outBlob.cbData);
+    std::string plain(reinterpret_cast<const char*>(outBlob.pbData), outBlob.cbData);
     SecureZeroMemory(outBlob.pbData, outBlob.cbData);
     LocalFree(outBlob.pbData);
-    return deserializeCreds(plain, outCreds);
+    const bool ok = deserializeCreds(plain, outCreds);
+    if (!plain.empty()) {
+        SecureZeroMemory(plain.data(), plain.size());
+    }
+    return ok;
 }
 
 bool WarpDesktop::clearCredentials() {
@@ -121,10 +136,168 @@ bool WarpDesktop::generateKeypair(std::vector<uint8_t>& outPriv32, std::vector<u
     return true;
 }
 
+std::string WarpDesktop::wintunDllPath() {
+    const std::string besideExe = getExeDir() + "\\wintun.dll";
+    if (GetFileAttributesA(besideExe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return besideExe;
+    }
+    const std::string appData = getAppDataDir() + "\\wintun.dll";
+    if (GetFileAttributesA(appData.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return appData;
+    }
+    return {};
+}
+
 bool WarpDesktop::isWintunAvailable() {
+    const std::string dllPath = wintunDllPath();
+    if (!dllPath.empty()) {
+        HMODULE mod = LoadLibraryA(dllPath.c_str());
+        if (mod) {
+            FreeLibrary(mod);
+            return true;
+        }
+    }
     HMODULE mod = LoadLibraryW(L"wintun.dll");
     if (!mod) return false;
     FreeLibrary(mod);
+    return true;
+}
+
+bool WarpDesktop::installWintun(std::string& outError) {
+    const std::string appDir = getAppDataDir();
+    const std::string zipPath = appDir + "\\wintun.zip";
+    const std::string dllDest = appDir + "\\wintun.dll";
+
+    HINTERNET hSession = WinHttpOpen(L"VeilDNS/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) {
+        outError = "WinHttpOpen failed";
+        return false;
+    }
+    WinHttpSetTimeouts(hSession, 8000, 8000, 15000, 30000);
+    HINTERNET hConnect = WinHttpConnect(hSession, L"www.wintun.net", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        outError = "Cannot connect to www.wintun.net";
+        return false;
+    }
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", L"/builds/wintun-0.14.1.zip", nullptr,
+                                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                            WINHTTP_FLAG_SECURE);
+    if (!hRequest) {
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        outError = "WinHttpOpenRequest failed";
+        return false;
+    }
+
+    std::vector<uint8_t> zipBytes;
+    DWORD status = 0;
+    bool downloaded = false;
+    if (WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(hRequest, nullptr)) {
+        DWORD statusSize = sizeof(status);
+        WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+        if (status >= 200 && status < 300) {
+            constexpr size_t kMaxZipSize = 10u * 1024u * 1024u;
+            DWORD avail = 0;
+            while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+                if (zipBytes.size() + avail > kMaxZipSize) break;
+                const size_t oldSize = zipBytes.size();
+                zipBytes.resize(oldSize + avail);
+                DWORD read = 0;
+                if (!WinHttpReadData(hRequest, zipBytes.data() + oldSize, avail, &read)) {
+                    zipBytes.resize(oldSize);
+                    break;
+                }
+                zipBytes.resize(oldSize + read);
+                if (read == 0) break;
+            }
+            downloaded = !zipBytes.empty();
+        }
+    }
+    WinHttpCloseHandle(hRequest);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+
+    if (!downloaded) {
+        outError = "Wintun download failed (HTTP " + std::to_string(status) + ")";
+        return false;
+    }
+
+    {
+    // Verify official wintun-0.14.1.zip SHA-256 via Windows CNG before extraction
+    {
+        BCRYPT_ALG_HANDLE hAlg = nullptr;
+        BCRYPT_HASH_HANDLE hHash = nullptr;
+        uint8_t digest[32] = {};
+        bool hashOk = false;
+        if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0) {
+            if (BCryptCreateHash(hAlg, &hHash, nullptr, 0, nullptr, 0, 0) == 0) {
+                if (BCryptHashData(hHash, const_cast<PUCHAR>(zipBytes.data()),
+                                   static_cast<ULONG>(zipBytes.size()), 0) == 0 &&
+                    BCryptFinishHash(hHash, digest, sizeof(digest), 0) == 0) {
+                    static const char kHex[] = "0123456789abcdef";
+                    std::string hex;
+                    hex.reserve(64);
+                    for (uint8_t b : digest) {
+                        hex.push_back(kHex[(b >> 4) & 0xF]);
+                        hex.push_back(kHex[b & 0xF]);
+                    }
+                    hashOk = (hex == "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51");
+                }
+                BCryptDestroyHash(hHash);
+            }
+            BCryptCloseAlgorithmProvider(hAlg, 0);
+        }
+        if (!hashOk) {
+            outError = "wintun-0.14.1.zip SHA-256 verification failed";
+            return false;
+        }
+    }
+
+    std::ofstream ofs(zipPath, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open() || !ofs.write(reinterpret_cast<const char*>(zipBytes.data()),
+                                         static_cast<std::streamsize>(zipBytes.size()))) {
+            outError = "Failed to save wintun.zip";
+            return false;
+        }
+    }
+
+    SYSTEM_INFO sysInfo{};
+    GetNativeSystemInfo(&sysInfo);
+    const char* archDir = (sysInfo.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) ? "arm64" : "amd64";
+
+    std::ostringstream psCmd;
+    psCmd << "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \""
+          << "Add-Type -AssemblyName System.IO.Compression.FileSystem; "
+          << "$z=[System.IO.Compression.ZipFile]::OpenRead('" << zipPath << "'); "
+          << "$e=$z.Entries | Where-Object { $_.FullName -eq 'wintun/bin/" << archDir << "/wintun.dll' } | Select-Object -First 1; "
+          << "if($e){ [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e,'" << dllDest << "',$true) }; "
+          << "$z.Dispose()\"";
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::string cmd = psCmd.str();
+    if (!CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        DeleteFileA(zipPath.c_str());
+        outError = "Failed to run PowerShell extractor";
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 20000);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    DeleteFileA(zipPath.c_str());
+
+    if (!isWintunAvailable()) {
+        outError = "wintun.dll extraction failed";
+        return false;
+    }
     return true;
 }
 

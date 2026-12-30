@@ -20,21 +20,54 @@ constexpr UINT ID_TRAY_EXIT = 1004;
 
 desktop::WebUiServer* g_ui = nullptr;
 desktop::LocalDnsServer* g_dns = nullptr;
+const desktop::DesktopConfig* g_cfg = nullptr;
 NOTIFYICONDATAW g_nid{};
+bool g_exiting = false;
+
+void handleTrayCommand(HWND /*hwnd*/, UINT cmd) {
+    switch (cmd) {
+        case ID_TRAY_OPEN:
+            desktop::WindowsSystem::openUiWindow(desktop::WebUiServer::kPort);
+            break;
+        case ID_TRAY_TOGGLE:
+            if (g_ui && g_dns) {
+                if (g_dns->isRunning()) g_ui->stopProtection();
+                else g_ui->startProtection();
+            }
+            break;
+        case ID_TRAY_CLEAR_CACHE:
+            if (g_dns) g_dns->clearCache();
+            break;
+        case ID_TRAY_EXIT:
+            if (!g_exiting) {
+                g_exiting = true;
+                PostQuitMessage(0);
+            }
+            break;
+    }
+}
 
 void showTrayMenu(HWND hwnd) {
+    const bool en = (g_cfg && g_cfg->language == "en");
     POINT pt{};
     GetCursorPos(&pt);
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, ID_TRAY_OPEN, L"Открыть VeilDNS");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_OPEN, en ? L"Open VeilDNS" : L"Открыть VeilDNS");
     AppendMenuW(menu, MF_STRING, ID_TRAY_TOGGLE,
-                (g_dns && g_dns->isRunning()) ? L"Остановить защиту" : L"Включить защиту");
-    AppendMenuW(menu, MF_STRING, ID_TRAY_CLEAR_CACHE, L"Сбросить кэш DNS");
+                (g_dns && g_dns->isRunning())
+                    ? (en ? L"Stop protection" : L"Остановить защиту")
+                    : (en ? L"Enable protection" : L"Включить защиту"));
+    AppendMenuW(menu, MF_STRING, ID_TRAY_CLEAR_CACHE, en ? L"Clear DNS cache" : L"Сбросить кэш DNS");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, L"Выход");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, en ? L"Exit" : L"Выход");
     SetForegroundWindow(hwnd);
-    TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+    UINT cmd = static_cast<UINT>(TrackPopupMenu(
+        menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr));
+    PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
+    if (cmd != 0) {
+        handleTrayCommand(hwnd, cmd);
+    }
 }
 
 LRESULT CALLBACK trayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -47,22 +80,17 @@ LRESULT CALLBACK trayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             return 0;
         case WM_COMMAND:
-            switch (LOWORD(wParam)) {
-                case ID_TRAY_OPEN:
-                    desktop::WindowsSystem::openUiWindow(desktop::WebUiServer::kPort);
-                    break;
-                case ID_TRAY_TOGGLE:
-                    if (g_ui && g_dns) {
-                        if (g_dns->isRunning()) g_ui->stopProtection();
-                        else g_ui->startProtection();
-                    }
-                    break;
-                case ID_TRAY_CLEAR_CACHE:
-                    if (g_dns) g_dns->clearCache();
-                    break;
-                case ID_TRAY_EXIT:
-                    PostQuitMessage(0);
-                    break;
+            handleTrayCommand(hwnd, LOWORD(wParam));
+            return 0;
+        case WM_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_ENDSESSION:
+            if (wParam == TRUE) {
+                if (g_dns && g_dns->isRunning() && g_ui) {
+                    g_ui->stopProtection();
+                }
+                Shell_NotifyIconW(NIM_DELETE, &g_nid);
             }
             return 0;
         case WM_DESTROY:
@@ -100,6 +128,7 @@ int main(int argc, char* argv[]) {
     desktop::WebUiServer uiServer(config, dnsServer);
     g_dns = &dnsServer;
     g_ui = &uiServer;
+    g_cfg = &config;
 
     if (!uiServer.start()) {
         MessageBoxW(nullptr, L"Не удалось запустить локальный UI сервер (порт 17753).", L"VeilDNS", MB_ICONERROR);
@@ -108,23 +137,30 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    HICON appIcon = LoadIconW(hInst, MAKEINTRESOURCEW(101));
+    HICON trayIcon = static_cast<HICON>(LoadImageW(
+        hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+    if (!trayIcon) trayIcon = appIcon;
+    if (!trayIcon) trayIcon = LoadIconW(nullptr, IDI_APPLICATION);
+
     WNDCLASSW wc{};
     wc.lpfnWndProc = trayWndProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hInstance = hInst;
+    wc.hIcon = appIcon ? appIcon : trayIcon;
     wc.lpszClassName = L"VeilDNSTrayWindow";
     RegisterClassW(&wc);
 
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"VeilDNS", 0, 0, 0, 0, 0,
-                                HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"VeilDNS", WS_POPUP,
+                                0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
 
     g_nid.cbSize = sizeof(g_nid);
     g_nid.hWnd = hwnd;
     g_nid.uID = 1;
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAYICON;
-    HICON appIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
-    if (!appIcon) appIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    g_nid.hIcon = appIcon;
+    g_nid.hIcon = trayIcon;
     wcscpy_s(g_nid.szTip, L"VeilDNS — Local DNS Router");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 
@@ -139,12 +175,14 @@ int main(int argc, char* argv[]) {
     }
 
     // Restore adapter DNS & clean up gracefully on exit
+    desktop::WindowsSystem::closeUiWindow();
+    Shell_NotifyIconW(NIM_DELETE, &g_nid);
     if (dnsServer.isRunning()) {
         uiServer.stopProtection();
     }
-    Shell_NotifyIconW(NIM_DELETE, &g_nid);
     uiServer.stop();
+    if (hwnd) DestroyWindow(hwnd);
     if (hMutex) CloseHandle(hMutex);
     WSACleanup();
-    return 0;
+    ExitProcess(0);
 }

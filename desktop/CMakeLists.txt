@@ -25,6 +25,7 @@ set(DESKTOP_SOURCES
     src/LocalDnsServer.cpp
     src/WindowsSystem.cpp
     src/WarpDesktop.cpp
+    src/WarpTunnel.cpp
     src/WebUiServer.cpp
     src/main.cpp
     res/veildns.rc
@@ -46,10 +47,10 @@ target_compile_definitions(VeilDNS PRIVATE
 )
 
 if(MSVC)
-    target_compile_options(VeilDNS PRIVATE /O2 /W4 /EHsc /utf-8)
+    target_compile_options(VeilDNS PRIVATE /O2 /W4 /WX /EHsc /utf-8)
     target_link_options(VeilDNS PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
 else()
-    target_compile_options(VeilDNS PRIVATE -O2 -Wall -Wextra)
+    target_compile_options(VeilDNS PRIVATE -O2 -Wall -Wextra -Werror)
 endif()
 
 target_link_libraries(VeilDNS PRIVATE

@@ -32,6 +32,7 @@ public:
     static void flushWindowsDnsCache();
     static bool downloadHttpsText(const std::string& url, std::string& outBody);
     static bool openUiWindow(int port);
+    static void closeUiWindow();
     static bool copyTextToClipboard(const std::string& text);
     static std::string readTextFromClipboard();
     static bool saveTextFile(const std::string& filename, const std::string& text);

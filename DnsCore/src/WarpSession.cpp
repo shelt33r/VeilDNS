@@ -232,7 +232,9 @@ size_t WarpSession::encryptTransport(const uint8_t* inIp,
                                      size_t inLen,
                                      uint8_t* outPacket,
                                      size_t outCap) {
-    if (!established_ || !outPacket) return 0;
+    if (!established_ || !outPacket || (inLen > 0 && !inIp)) return 0;
+    // WireGuard Reject-After-Messages guard (2^64 - 2^13 - 1)
+    if (sendCounter_ >= 0xFFFFFFFFFFFFE000ULL) return 0;
     // WireGuard pads plaintext to a multiple of 16 bytes.
     const size_t paddedLen = (inLen + 15u) & ~size_t(15u);
     const size_t totalLen = kTransportHeaderSize + paddedLen + kAeadTagSize;
@@ -254,6 +256,7 @@ size_t WarpSession::encryptTransport(const uint8_t* inIp,
         std::memset(padded + inLen, 0, paddedLen - inLen);
     }
     aeadEncrypt(outPacket + kTransportHeaderSize, padded, paddedLen, nullptr, 0, counter, sendKey_);
+    secureZero(padded, paddedLen);
     return totalLen;
 }
 

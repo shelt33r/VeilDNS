@@ -9,6 +9,7 @@ final class AppGroupStore {
     private let keyLogs = "veildns_logs_json"
     private let keyCacheFlush = "veildns_cache_flush_ts"
     private let keyAiCategoryRules = "veildns_ai_category_rules"
+    private let keyAiLastUpdated = "veildns_ai_last_updated"
 
     private init() {
         defaults = UserDefaults(suiteName: VeilDefaults.appGroupId) ?? .standard
@@ -74,5 +75,34 @@ final class AppGroupStore {
 
     func loadAiCategoryRules() -> String {
         defaults.string(forKey: keyAiCategoryRules) ?? ""
+    }
+
+    func saveAiLastUpdated(_ text: String) {
+        defaults.set(text, forKey: keyAiLastUpdated)
+    }
+
+    func loadAiLastUpdated() -> String {
+        defaults.string(forKey: keyAiLastUpdated) ?? ""
+    }
+
+    private var adBlockRulesFileUrl: URL? {
+        FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: VeilDefaults.appGroupId)?
+            .appendingPathComponent("adblock_lists_cache.txt")
+    }
+
+    func saveAdBlockListRules(_ text: String) {
+        if let url = adBlockRulesFileUrl {
+            try? Data(text.utf8).write(to: url, options: .atomic)
+        }
+    }
+
+    func loadAdBlockListRules() -> String {
+        guard let url = adBlockRulesFileUrl,
+              let data = try? Data(contentsOf: url),
+              let str = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        return str
     }
 }

@@ -326,6 +326,12 @@ fun LogsSettingsScreen(repository: VeilRepository) {
                                         val next = if (checked) cfg.excludedPackages + pkg else cfg.excludedPackages - pkg
                                         cfg.copy(excludedPackages = next)
                                     }
+                                    if (vpnActive) {
+                                        val intent = Intent(context, VeilVpnService::class.java).apply {
+                                            action = VeilVpnService.ACTION_RECONFIGURE
+                                        }
+                                        runCatching { context.startService(intent) }
+                                    }
                                 },
                                 colors = CheckboxDefaults.colors(checkedColor = VeilColors.Accent)
                             )
@@ -350,7 +356,11 @@ fun LogsSettingsScreen(repository: VeilRepository) {
             }
         }
 
-        items(logs) { entry ->
+        items(
+            items = logs,
+            key = { entry -> "${entry.timestampSec}-${entry.domain}-${entry.qtype}-${entry.action.name}-${entry.hashCode()}" },
+            contentType = { "dns_log_entry" }
+        ) { entry ->
             val actionColor = when (entry.action) {
                 DnsLogAction.BLOCK_AD -> VeilColors.Accent
                 DnsLogAction.BLOCK_ANTILEAK -> VeilColors.WarningAmber

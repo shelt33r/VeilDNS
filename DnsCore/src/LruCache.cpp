@@ -1,5 +1,6 @@
 #include "DnsCore/LruCache.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace veildns {
@@ -15,17 +16,34 @@ inline char lowerAscii(char c) {
 } // namespace
 
 LruCache::LruCache(size_t capacity)
-    : capacity_(capacity), slots_(capacity) {}
+    : capacity_(capacity), slots_(capacity) {
+    if (capacity_ > 0) {
+        size_t tableSize = 16;
+        while (tableSize < capacity_ * 2) {
+            tableSize <<= 1;
+        }
+        hashMask_ = static_cast<uint32_t>(tableSize - 1);
+        hashTable_.assign(tableSize, kInvalidIndex);
+        for (size_t i = 0; i < capacity_; ++i) {
+            slots_[i].next = (i + 1 < capacity_) ? static_cast<uint32_t>(i + 1) : kInvalidIndex;
+        }
+        freeHead_ = 0;
+    }
+}
 
 void LruCache::clear() {
-    for (auto& slot : slots_) {
-        slot.inUse = 0;
-        slot.prev = kInvalidIndex;
-        slot.next = kInvalidIndex;
+    for (size_t i = 0; i < capacity_; ++i) {
+        slots_[i].inUse = 0;
+        slots_[i].prev = kInvalidIndex;
+        slots_[i].next = (i + 1 < capacity_) ? static_cast<uint32_t>(i + 1) : kInvalidIndex;
+    }
+    if (!hashTable_.empty()) {
+        std::fill(hashTable_.begin(), hashTable_.end(), kInvalidIndex);
     }
     count_ = 0;
     head_ = kInvalidIndex;
     tail_ = kInvalidIndex;
+    freeHead_ = capacity_ > 0 ? 0 : kInvalidIndex;
 }
 
 uint64_t LruCache::computeHash(std::string_view domain, uint16_t qtype, uint16_t qclass) {
@@ -91,14 +109,54 @@ void LruCache::moveToFront(uint32_t idx) {
     pushFront(idx);
 }
 
-uint32_t LruCache::findSlot(uint64_t hash, std::string_view domain, uint16_t qtype, uint16_t qclass) const {
-    uint32_t cur = head_;
-    while (cur != kInvalidIndex) {
-        const Slot& s = slots_[cur];
-        if (s.hash == hash && keyEquals(s, domain, qtype, qclass)) {
-            return cur;
+void LruCache::hashInsert(uint64_t hash, uint32_t slotIdx) {
+    uint32_t pos = static_cast<uint32_t>(hash) & hashMask_;
+    while (hashTable_[pos] != kInvalidIndex) {
+        if (hashTable_[pos] == slotIdx) {
+            return;
         }
-        cur = s.next;
+        pos = (pos + 1u) & hashMask_;
+    }
+    hashTable_[pos] = slotIdx;
+}
+
+void LruCache::hashRemove(uint64_t hash, uint32_t slotIdx) {
+    uint32_t pos = static_cast<uint32_t>(hash) & hashMask_;
+    while (hashTable_[pos] != kInvalidIndex) {
+        if (hashTable_[pos] == slotIdx) {
+            // Backward-shift deletion avoids tombstones and preserves O(1) lookups.
+            uint32_t hole = pos;
+            uint32_t next = (pos + 1u) & hashMask_;
+            while (hashTable_[next] != kInvalidIndex) {
+                const uint32_t ideal = static_cast<uint32_t>(slots_[hashTable_[next]].hash) & hashMask_;
+                const bool move = (hole <= next)
+                    ? (ideal <= hole || ideal > next)
+                    : (ideal <= hole && ideal > next);
+                if (move) {
+                    hashTable_[hole] = hashTable_[next];
+                    hole = next;
+                }
+                next = (next + 1u) & hashMask_;
+            }
+            hashTable_[hole] = kInvalidIndex;
+            return;
+        }
+        pos = (pos + 1u) & hashMask_;
+    }
+}
+
+uint32_t LruCache::findSlot(uint64_t hash, std::string_view domain, uint16_t qtype, uint16_t qclass) const {
+    if (hashTable_.empty()) {
+        return kInvalidIndex;
+    }
+    uint32_t pos = static_cast<uint32_t>(hash) & hashMask_;
+    while (hashTable_[pos] != kInvalidIndex) {
+        const uint32_t idx = hashTable_[pos];
+        const Slot& s = slots_[idx];
+        if (s.hash == hash && keyEquals(s, domain, qtype, qclass)) {
+            return idx;
+        }
+        pos = (pos + 1u) & hashMask_;
     }
     return kInvalidIndex;
 }
@@ -123,8 +181,11 @@ bool LruCache::get(std::string_view domain,
 
     Slot& s = slots_[idx];
     if (nowSec >= s.expiresAtSec) {
+        hashRemove(s.hash, idx);
         detach(idx);
         s.inUse = 0;
+        s.next = freeHead_;
+        freeHead_ = idx;
         --count_;
         return false;
     }
@@ -159,15 +220,12 @@ bool LruCache::put(std::string_view domain,
 
     if (idx == kInvalidIndex) {
         if (count_ < capacity_) {
-            for (uint32_t i = 0; i < static_cast<uint32_t>(capacity_); ++i) {
-                if (!slots_[i].inUse) {
-                    idx = i;
-                    break;
-                }
-            }
+            idx = freeHead_;
             if (idx == kInvalidIndex) {
                 return false;
             }
+            freeHead_ = slots_[idx].next;
+            slots_[idx].next = kInvalidIndex;
             ++count_;
         } else {
             // Evict least recently used (tail)
@@ -175,6 +233,7 @@ bool LruCache::put(std::string_view domain,
             if (idx == kInvalidIndex) {
                 return false;
             }
+            hashRemove(slots_[idx].hash, idx);
             detach(idx);
         }
     } else {
@@ -182,6 +241,10 @@ bool LruCache::put(std::string_view domain,
     }
 
     Slot& s = slots_[idx];
+    const bool needInsert = (!s.inUse || s.hash != h);
+    if (s.inUse && s.hash != h) {
+        hashRemove(s.hash, idx);
+    }
     s.inUse = 1;
     s.hash = h;
     s.expiresAtSec = nowSec + ttlSec;
@@ -196,12 +259,15 @@ bool LruCache::put(std::string_view domain,
     s.domain[domain.size()] = '\0';
     std::memcpy(s.payload, dnsResponse, dnsLen);
 
+    if (needInsert) {
+        hashInsert(h, idx);
+    }
     pushFront(idx);
     return true;
 }
 
 size_t LruCache::memoryUsageBytes() const {
-    return slots_.capacity() * sizeof(Slot);
+    return slots_.capacity() * sizeof(Slot) + hashTable_.capacity() * sizeof(uint32_t);
 }
 
 } // namespace veildns

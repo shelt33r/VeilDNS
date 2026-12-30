@@ -34,7 +34,81 @@ final class DohDotTransport {
     }
 
     private func forwardDoh(dnsQuery: Data, upstream: DnsUpstream, timeout: TimeInterval = 4.5) async -> Data? {
-        guard let url = URL(string: upstream.endpoint) else { return nil }
+        guard let url = URL(string: upstream.endpoint), let sniHost = url.host, !sniHost.isEmpty else { return nil }
+        let path = url.path.isEmpty ? "/dns-query" : (url.query.map { "\(url.path)?\($0)" } ?? url.path)
+
+        // When bootstrapIp is provided, connect directly by IP with TLS SNI so
+        // NEPacketTunnelProvider never deadlocks resolving the DoH hostname through itself.
+        if !upstream.bootstrapIp.isEmpty {
+            let portVal = UInt16(clamping: url.port ?? (upstream.port > 0 ? upstream.port : 443))
+            if let port = NWEndpoint.Port(rawValue: portVal) {
+                let tlsOptions = NWProtocolTLS.Options()
+                sec_protocol_options_set_tls_server_name(tlsOptions.securityProtocolOptions, sniHost)
+                let params = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+                return await withCheckedContinuation { continuation in
+                    let conn = NWConnection(host: NWEndpoint.Host(upstream.bootstrapIp), port: port, using: params)
+                    let queue = DispatchQueue(label: "dev.shelt33r.veildns.doh")
+                    var resumed = false
+                    var recvBuf = Data()
+                    let finish: (Data?) -> Void = { data in
+                        guard !resumed else { return }
+                        resumed = true
+                        conn.stateUpdateHandler = nil
+                        conn.cancel()
+                        continuation.resume(returning: data)
+                    }
+                    let sep = Data("\r\n\r\n".utf8)
+                    func readMore() {
+                        conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, isComplete, rerr in
+                            if rerr != nil { finish(nil); return }
+                            if let data = data, !data.isEmpty { recvBuf.append(data) }
+                            if let range = recvBuf.range(of: sep) {
+                                let hdrStr = String(data: recvBuf[..<range.lowerBound], encoding: .ascii) ?? ""
+                                if hdrStr.contains(" 200 ") {
+                                    let body = recvBuf[range.upperBound...]
+                                    let hdrLower = hdrStr.lowercased()
+                                    if hdrLower.contains("content-length:") {
+                                        if let clRange = hdrLower.range(of: "content-length:") {
+                                            let tail = hdrLower[clRange.upperBound...].split(separator: "\r").first?.trimmingCharacters(in: .whitespaces) ?? ""
+                                            if let cl = Int(tail), body.count >= cl {
+                                                finish(Data(body.prefix(cl)))
+                                                return
+                                            }
+                                        }
+                                    } else if isComplete && body.count >= 12 {
+                                        finish(Data(body))
+                                        return
+                                    }
+                                } else {
+                                    finish(nil)
+                                    return
+                                }
+                            }
+                            if isComplete { finish(nil) } else { readMore() }
+                        }
+                    }
+                    conn.stateUpdateHandler = { state in
+                        switch state {
+                        case .ready:
+                            let header = "POST \(path) HTTP/1.1\r\nHost: \(sniHost)\r\nContent-Type: application/dns-message\r\nAccept: application/dns-message\r\nContent-Length: \(dnsQuery.count)\r\nConnection: close\r\n\r\n"
+                            var req = Data(header.utf8)
+                            req.append(dnsQuery)
+                            conn.send(content: req, completion: .contentProcessed { err in
+                                if err != nil { finish(nil); return }
+                                readMore()
+                            })
+                        case .failed, .cancelled:
+                            finish(nil)
+                        default:
+                            break
+                        }
+                    }
+                    conn.start(queue: queue)
+                    queue.asyncAfter(deadline: .now() + timeout) { finish(nil) }
+                }
+            }
+        }
+
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/dns-message", forHTTPHeaderField: "Content-Type")
@@ -51,22 +125,51 @@ final class DohDotTransport {
     }
 
     private func forwardDot(dnsQuery: Data, upstream: DnsUpstream, timeout: TimeInterval = 4.5) async -> Data? {
-        let host = upstream.bootstrapIp.isEmpty
-            ? upstream.endpoint.replacingOccurrences(of: "tls://", with: "")
-            : upstream.bootstrapIp
+        let sniHost = upstream.endpoint
+            .replacingOccurrences(of: "tls://", with: "")
+            .components(separatedBy: "/").first ?? ""
+        let connectHost = upstream.bootstrapIp.isEmpty ? sniHost : upstream.bootstrapIp
         let portValue = UInt16(clamping: upstream.port)
-        guard let port = NWEndpoint.Port(rawValue: portValue) else { return nil }
+        guard !connectHost.isEmpty, let port = NWEndpoint.Port(rawValue: portValue) else { return nil }
+
+        let tlsOptions = NWProtocolTLS.Options()
+        if !sniHost.isEmpty {
+            sec_protocol_options_set_tls_server_name(tlsOptions.securityProtocolOptions, sniHost)
+        }
+        let params = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
 
         return await withCheckedContinuation { continuation in
-            let conn = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tls)
+            let conn = NWConnection(host: NWEndpoint.Host(connectHost), port: port, using: params)
             let queue = DispatchQueue(label: "dev.shelt33r.veildns.dot")
             var resumed = false
+            var recvBuf = Data()
             let finish: (Data?) -> Void = { data in
                 guard !resumed else { return }
                 resumed = true
                 conn.stateUpdateHandler = nil
                 conn.cancel()
                 continuation.resume(returning: data)
+            }
+
+            func readMore() {
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, isComplete, rerr in
+                    if rerr != nil { finish(nil); return }
+                    if let data = data, !data.isEmpty {
+                        recvBuf.append(data)
+                    }
+                    if recvBuf.count >= 2 {
+                        let len = (Int(recvBuf[0]) << 8) | Int(recvBuf[1])
+                        if recvBuf.count >= 2 + len {
+                            finish(recvBuf.subdata(in: 2..<(2 + len)))
+                            return
+                        }
+                    }
+                    if isComplete {
+                        finish(nil)
+                    } else {
+                        readMore()
+                    }
+                }
             }
 
             conn.stateUpdateHandler = { state in
@@ -78,15 +181,7 @@ final class DohDotTransport {
                     framed.append(dnsQuery)
                     conn.send(content: framed, completion: .contentProcessed { err in
                         if err != nil { finish(nil); return }
-                        conn.receive(minimumIncompleteLength: 2, maximumLength: 2048) { data, _, _, rerr in
-                            guard rerr == nil, let data = data, data.count >= 2 else { finish(nil); return }
-                            let len = (Int(data[0]) << 8) | Int(data[1])
-                            if data.count >= 2 + len {
-                                finish(data.subdata(in: 2..<(2 + len)))
-                            } else {
-                                finish(nil)
-                            }
-                        }
+                        readMore()
                     })
                 case .failed, .cancelled:
                     finish(nil)

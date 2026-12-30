@@ -60,6 +60,7 @@ struct VeilLogEntry: Codable, Identifiable, Equatable {
         case 28: return "AAAA"
         case 64: return "SVCB"
         case 65: return "HTTPS"
+        case 255: return "ANY"
         default: return "T\(qtype)"
         }
     }

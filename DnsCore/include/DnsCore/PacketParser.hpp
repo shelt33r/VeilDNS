@@ -9,6 +9,7 @@ static constexpr uint16_t kDnsTypeA     = 1;
 static constexpr uint16_t kDnsTypeAAAA  = 28;
 static constexpr uint16_t kDnsTypeSVCB  = 64;
 static constexpr uint16_t kDnsTypeHTTPS = 65;
+static constexpr uint16_t kDnsTypeANY   = 255;
 
 static constexpr uint16_t kDnsClassIN   = 1;
 static constexpr uint16_t kDnsPort      = 53;

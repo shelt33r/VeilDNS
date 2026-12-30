@@ -70,4 +70,6 @@ struct VeilStrings {
     var warpMtuLabel: String { "MTU 1280" }
     var warpRegenerateKeys: String { isRu ? "Перегенерировать ключи WARP" : "Regenerate WARP keys" }
     var warpKeysRegenerated: String { isRu ? "Ключи WARP обновлены" : "WARP keys regenerated" }
+    var aiUpdatedLabel: String { isRu ? "Обновлено" : "Last updated" }
+    var aiNeverUpdated: String { isRu ? "Ещё не обновлялось" : "Not updated yet" }
 }

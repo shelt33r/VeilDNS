@@ -54,6 +54,10 @@ class VeilRepository private constructor(private val appContext: Context) {
     private val _serverLatencies = MutableStateFlow<Map<String, Long>>(emptyMap())
     val serverLatencies: StateFlow<Map<String, Long>> = _serverLatencies.asStateFlow()
 
+    private val aiUpdatedFile = File(aiCategoriesDir, "last_updated.txt")
+    private val _aiLastUpdated = MutableStateFlow(runCatching { if (aiUpdatedFile.exists()) aiUpdatedFile.readText().trim() else "" }.getOrDefault(""))
+    val aiLastUpdated: StateFlow<String> = _aiLastUpdated.asStateFlow()
+
     init {
         initScope.launch {
             applyConfigToCore(_config.value)
@@ -191,6 +195,9 @@ class VeilRepository private constructor(private val appContext: Context) {
                 conn?.disconnect()
             }
         }
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date())
+        runCatching { aiUpdatedFile.writeText(stamp) }
+        _aiLastUpdated.value = stamp
         applyConfigToCore(_config.value)
         refreshTelemetry()
         totalAdded
@@ -232,6 +239,25 @@ class VeilRepository private constructor(private val appContext: Context) {
     suspend fun runPortTests(): List<PortTestResult> = withContext(Dispatchers.IO) {
         val cfg = _config.value
         DohDotClient.testPorts(cfg.activeAiUpstream())
+    }
+
+    fun testDomainRule(rawDomain: String, qtype: Int = 1): String {
+        val clean = rawDomain.trim().lowercase().trimEnd('.')
+        if (clean.isEmpty()) return "INVALID"
+        val cfg = _config.value
+        fun matchesSuffix(list: List<String>): Boolean = list.any { rule ->
+            val r = rule.trim().lowercase()
+            r.isNotEmpty() && !r.startsWith("#") && (clean == r || clean.endsWith(".$r"))
+        }
+        if (matchesSuffix(cfg.whitelistDomains)) return "WHITELIST -> DEFAULT"
+        if (cfg.adBlockEnabled && matchesSuffix(cfg.customAdBlockRules)) return "ADBLOCK -> BLOCK"
+        if (cfg.aiSplitEnabled && matchesSuffix(cfg.aiDomains)) {
+            if (cfg.antiLeakEnabled && (qtype == 28 || qtype == 64 || qtype == 65 || qtype == 255)) {
+                return "AI SPLIT -> ANTI-LEAK"
+            }
+            return "AI SPLIT -> AI UPSTREAM"
+        }
+        return "DEFAULT UPSTREAM"
     }
 
     suspend fun pingAllServers() = withContext(Dispatchers.IO) {

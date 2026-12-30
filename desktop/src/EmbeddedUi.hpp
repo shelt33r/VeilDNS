@@ -145,6 +145,9 @@ inline const char* kEmbeddedUiPart1 = R"HTML(<!DOCTYPE html>
   .hidden { display: none !important; }
 </style>
 </head>
+)HTML";
+
+inline const char* kEmbeddedUiPart1b = R"HTML(
 <body>
 <div id="toast" class="toast"></div>
 <div class="wrap">
@@ -154,8 +157,9 @@ inline const char* kEmbeddedUiPart1 = R"HTML(<!DOCTYPE html>
       <span>VeilDNS <span style="font-size:12px;color:var(--sec);font-weight:500;">Desktop 1.0</span></span>
     </div>
     <div class="h-actions">
-      <button onclick="copyCfg()" id="btnCopyCfg">Копировать конфиг</button>
-      <button onclick="pasteCfg()" id="btnPasteCfg">Вставить конфиг</button>
+      <button onclick="toggleLang()" id="btnLang" title="Language">EN</button>
+      <button onclick="copyCfg()" id="btnCopyCfg" data-i18n="copyCfg">Копировать конфиг</button>
+      <button onclick="pasteCfg()" id="btnPasteCfg" data-i18n="pasteCfg">Вставить конфиг</button>
       <span id="adminBadge" class="badge">права</span>
     </div>
   </header>
@@ -164,52 +168,104 @@ inline const char* kEmbeddedUiPart1 = R"HTML(<!DOCTYPE html>
   <section id="tab-home">
     <div class="card">
       <div class="row" style="margin-bottom:8px;">
-        <h3 style="margin:0;" id="tStatusTitle">Текущее состояние</h3>
-        <button onclick="restoreBrowserDoh()" style="font-size:12px;padding:5px 10px;">Вернуть DoH браузерам</button>
+        <h3 style="margin:0;" id="tStatusTitle" data-i18n="statusTitle">Текущее состояние</h3>
+        <button onclick="restoreBrowserDoh()" data-i18n="restoreDoh" style="font-size:12px;padding:5px 10px;">Вернуть DoH браузерам</button>
       </div>
       <div class="kv" id="statusLines"></div>
       <div class="grid4" style="margin-top:12px;">
-        <div class="stat"><div class="lbl">Запросов</div><div class="val tnum" id="stTotal">0</div></div>
-        <div class="stat"><div class="lbl">Реклама</div><div class="val tnum" style="color:var(--accent)" id="stAds">0</div></div>
-        <div class="stat"><div class="lbl">AI-запросы</div><div class="val tnum" style="color:var(--blue)" id="stAi">0</div></div>
-        <div class="stat"><div class="lbl">Anti-Leak / Кэш</div><div class="val tnum" style="color:var(--green)" id="stLeakCache">0 / 0</div></div>
+        <div class="stat"><div class="lbl" data-i18n="stTotalLbl">Запросов</div><div class="val tnum" id="stTotal">0</div></div>
+        <div class="stat"><div class="lbl" data-i18n="stAdsLbl">Реклама</div><div class="val tnum" style="color:var(--accent)" id="stAds">0</div></div>
+        <div class="stat"><div class="lbl" data-i18n="stAiLbl">AI-запросы</div><div class="val tnum" style="color:var(--blue)" id="stAi">0</div></div>
+        <div class="stat"><div class="lbl" data-i18n="stLeakLbl">Anti-Leak / Кэш</div><div class="val tnum" style="color:var(--green)" id="stLeakCache">0 / 0</div></div>
       </div>
     </div>
 
     <div class="card">
-      <h3>Сетевой адаптер</h3>
+      <h3 data-i18n="adapterTitle">Сетевой адаптер</h3>
       <select id="adapterSel" onchange="saveFlags()"></select>
       <div class="grid2" style="margin-top:10px;">
-        <label class="chk"><input type="checkbox" id="chkAdBlock" onchange="saveFlags()"> Блокировка рекламы</label>
-        <label class="chk"><input type="checkbox" id="chkAiSplit" onchange="saveFlags()"> Раздельный AI DNS</label>
-        <label class="chk"><input type="checkbox" id="chkAntiLeak" onchange="saveFlags()"> Блок IPv6/QUIC (AAAA/SVCB)</label>
-        <label class="chk"><input type="checkbox" id="chkFrag" onchange="saveFlags()"> Резать ClientHello по 3 байта</label>
-        <label class="chk"><input type="checkbox" id="chkVerifyTls" onchange="saveFlags()"> Проверять TLS-сертификат</label>
-        <label class="chk"><input type="checkbox" id="chkQuicFw" onchange="saveFlags()"> Блок UDP:443 QUIC в Firewall</label>
-        <label class="chk"><input type="checkbox" id="chkBrowserDoh" onchange="saveFlags()"> Откл. встроенный DoH браузеров</label>
-        <label class="chk"><input type="checkbox" id="chkAutostart" onchange="saveFlags()"> Автозапуск с Windows</label>
-        <label class="chk"><input type="checkbox" id="chkTray" onchange="saveFlags()"> Сворачивать в трей</label>
+        <label class="chk"><input type="checkbox" id="chkAdBlock" onchange="saveFlags()"> <span data-i18n="chkAdBlock">Блокировка рекламы</span></label>
+        <label class="chk"><input type="checkbox" id="chkAiSplit" onchange="saveFlags()"> <span data-i18n="chkAiSplit">Раздельный AI DNS</span></label>
+        <label class="chk"><input type="checkbox" id="chkAntiLeak" onchange="saveFlags()"> <span data-i18n="chkAntiLeak">Блок IPv6/QUIC (AAAA/SVCB)</span></label>
+        <label class="chk"><input type="checkbox" id="chkFrag" onchange="saveFlags()"> <span data-i18n="chkFrag">Резать ClientHello по 3 байта</span></label>
+        <label class="chk"><input type="checkbox" id="chkVerifyTls" onchange="saveFlags()"> <span data-i18n="chkVerifyTls">Проверять TLS-сертификат</span></label>
+        <label class="chk"><input type="checkbox" id="chkQuicFw" onchange="saveFlags()"> <span data-i18n="chkQuicFw">Блок UDP:443 QUIC в Firewall</span></label>
+        <label class="chk"><input type="checkbox" id="chkBrowserDoh" onchange="saveFlags()"> <span data-i18n="chkBrowserDoh">Откл. встроенный DoH браузеров</span></label>
+        <label class="chk"><input type="checkbox" id="chkAutostart" onchange="saveFlags()"> <span data-i18n="chkAutostart">Автозапуск с Windows</span></label>
+        <label class="chk"><input type="checkbox" id="chkTray" onchange="saveFlags()"> <span data-i18n="chkTray">Сворачивать в трей</span></label>
       </div>
       <div class="row" style="margin-top:12px;">
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn-primary" id="btnStart" onclick="toggleStart(true)">Включить защиту DNS</button>
-          <button id="btnStop" onclick="toggleStart(false)">Отключить</button>
-          <button onclick="runCheck()">Проверить</button>
-          <button onclick="runPorts()">Тест портов</button>
+          <button class="btn-primary" id="btnStart" onclick="toggleStart(true)" data-i18n="btnStart">Включить защиту DNS</button>
+          <button id="btnStop" onclick="toggleStart(false)" data-i18n="btnStop">Отключить</button>
+          <button onclick="runCheck()" data-i18n="btnCheck">Проверить</button>
+          <button onclick="runPorts()" data-i18n="btnPorts">Тест портов</button>
         </div>
-        <button onclick="clearCache()">Сбросить кэш</button>
+        <button onclick="clearCache()" data-i18n="btnClearCache">Сбросить кэш</button>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:6px;">
+        <h3 style="margin:0;">Cloudflare WARP (WireGuard)</h3>
+        <span id="warpBadge" class="badge warn">Отключён</span>
+      </div>
+      <div class="grid2" style="align-items:center;">
+        <label class="chk"><input type="checkbox" id="chkWarpEnabled" onchange="saveFlags()"> <span data-i18n="chkWarp">Включить WARP (MTU 1280)</span></label>
+        <select id="warpModeSel" onchange="saveFlags()">
+          <option value="split" data-i18n="warpOptSplit">Split — только AI/зарубежные домены</option>
+          <option value="global" data-i18n="warpOptFull">Global — весь трафик системы</option>
+          <option value="warp_only" data-i18n="warpOptOnly">WARP Only — без Split-DNS</option>
+        </select>
+      </div>
+      <div class="kv" id="warpInfo" style="margin-top:6px;"></div>
+      <div class="row" style="margin-top:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="chip" onclick="setQuickWarp('off')" data-i18n="warpOff">Выкл</button>
+          <button class="chip" onclick="setQuickWarp('split')">Split</button>
+          <button class="chip" onclick="setQuickWarp('global')">Global</button>
+          <button id="btnWarpRegen" onclick="regenerateWarp()" data-i18n="btnWarpRegen">Обновить ключи</button>
+          <button id="btnDiag" onclick="runDiagnostics()" data-i18n="btnDiag">Диагностика</button>
+          <button class="btn-primary hidden" id="btnInstallWintun" onclick="installWintun()" data-i18n="btnInstallWintun">Скачать wintun.dll</button>
+        </div>
+      </div>
+      <div class="kv" id="diagOut" style="margin-top:6px;"></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:6px;">
+        <h3 style="margin:0;" data-i18n="aiCatsTitle">AI-категории (v2fly)</h3>
+        <button class="btn-primary" id="btnUpdAiHome" onclick="updateAiCats()" data-i18n="btnUpdAi" style="padding:5px 11px;font-size:12px;">Обновить AI-категории</button>
+      </div>
+      <div class="kv" id="aiLastUpdatedLbl" style="color:var(--sec);font-size:12px;">—</div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:6px;">
+        <h3 style="margin:0;" data-i18n="ruleTesterTitle">Проверка правила</h3>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input id="testDomainInput" placeholder="chatgpt.com" style="flex:1;" onkeydown="if(event.key==='Enter') testDomain()">
+        <select id="testQtypeSel" style="width:92px;">
+          <option value="1">A</option>
+          <option value="28">AAAA</option>
+          <option value="65">HTTPS</option>
+          <option value="255">ANY</option>
+        </select>
+        <button onclick="testDomain()" data-i18n="btnTest">Проверить</button>
+      </div>
+      <div class="kv" id="testDomainOut" style="margin-top:6px;"></div>
     </div>
 
     <div class="card">
       <div class="row" style="margin-bottom:8px;">
-        <h3 style="margin:0;">Журнал событий</h3>
+        <h3 style="margin:0;" data-i18n="eventsTitle">Журнал событий</h3>
         <div style="display:flex;gap:6px;">
-          <button onclick="clearEvents()" style="padding:5px 10px;font-size:12px;">Очистить</button>
-          <button onclick="saveEventsTxt()" style="padding:5px 10px;font-size:12px;">Сохранить (.txt)</button>
+          <button onclick="clearEvents()" data-i18n="btnClear" style="padding:5px 10px;font-size:12px;">Очистить</button>
+          <button onclick="saveEventsTxt()" data-i18n="btnSaveTxt" style="padding:5px 10px;font-size:12px;">Сохранить (.txt)</button>
         </div>
       </div>
-      <div id="eventConsole" class="console">Готово к работе.</div>
+      <div id="eventConsole" class="console"></div>
     </div>
   </section>
 
@@ -217,39 +273,39 @@ inline const char* kEmbeddedUiPart1 = R"HTML(<!DOCTYPE html>
   <section id="tab-domains" class="hidden">
     <div class="card">
       <div class="row" style="margin-bottom:8px;">
-        <h3 style="margin:0;">AI / SmartDNS сервер</h3>
-        <button class="btn-primary" id="btnPing" onclick="pingAll()" style="padding:6px 11px;font-size:12px;">Проверить задержку</button>
+        <h3 style="margin:0;" data-i18n="aiServerTitle">AI / SmartDNS сервер</h3>
+        <button class="btn-primary" id="btnPing" onclick="pingAll()" data-i18n="btnPing" style="padding:6px 11px;font-size:12px;">Проверить задержку</button>
       </div>
       <div id="aiServers"></div>
     </div>
 
     <div class="card">
-      <h3>Основной DNS сервер</h3>
+      <h3 data-i18n="defServerTitle">Основной DNS сервер</h3>
       <div id="defServers"></div>
     </div>
 
     <div class="card">
-      <h3>AI-домены (*. автоматически)</h3>
+      <h3 data-i18n="aiDomainsTitle">AI-домены (*. автоматически)</h3>
       <textarea id="aiDomainsTxt" rows="6"></textarea>
-      <h3 style="margin-top:10px;">Исключения (Whitelist)</h3>
+      <h3 style="margin-top:10px;" data-i18n="whitelistTitle">Исключения (Whitelist)</h3>
       <textarea id="whitelistTxt" rows="3"></textarea>
-      <h3 style="margin-top:10px;">Ручные правила AdBlock</h3>
+      <h3 style="margin-top:10px;" data-i18n="adRulesTitle">Ручные правила AdBlock</h3>
       <textarea id="adRulesTxt" rows="3"></textarea>
-      <button class="btn-accent" style="width:100%;margin-top:10px;" onclick="saveLists()">Сохранить правила</button>
+      <button class="btn-accent" style="width:100%;margin-top:10px;" onclick="saveLists()" data-i18n="btnSaveRules">Сохранить правила</button>
     </div>
 
     <div class="card">
       <div class="row" style="margin-bottom:6px;">
-        <h3 style="margin:0;">AI-категории (v2fly)</h3>
-        <button class="btn-primary" id="btnUpdAi" onclick="updateAiCats()" style="padding:6px 11px;font-size:12px;">Обновить AI-категории</button>
+        <h3 style="margin:0;" data-i18n="aiCatsTitle">AI-категории (v2fly)</h3>
+        <button class="btn-primary" id="btnUpdAi" onclick="updateAiCats()" data-i18n="btnUpdAi" style="padding:6px 11px;font-size:12px;">Обновить AI-категории</button>
       </div>
       <div id="aiCats" class="grid2"></div>
     </div>
 
     <div class="card">
       <div class="row" style="margin-bottom:6px;">
-        <h3 style="margin:0;">Списки AdBlock</h3>
-        <button id="btnUpdAd" onclick="updateAdLists()" style="padding:6px 11px;font-size:12px;">Обновить списки</button>
+        <h3 style="margin:0;" data-i18n="adListsTitle">Списки AdBlock</h3>
+        <button id="btnUpdAd" onclick="updateAdLists()" data-i18n="btnUpdAd" style="padding:6px 11px;font-size:12px;">Обновить списки</button>
       </div>
       <div id="adLists"></div>
     </div>
@@ -259,10 +315,10 @@ inline const char* kEmbeddedUiPart1 = R"HTML(<!DOCTYPE html>
   <section id="tab-logs" class="hidden">
     <div class="card">
       <div class="row">
-        <label class="chk"><input type="checkbox" id="chkLogging" onchange="saveFlags()"> Вести журнал DNS</label>
+        <label class="chk"><input type="checkbox" id="chkLogging" onchange="saveFlags()"> <span data-i18n="chkLogging">Вести журнал DNS</span></label>
         <div style="display:flex;gap:8px;align-items:center;">
           <span class="kv" id="ramText">RAM: 0.0 MB</span>
-          <button onclick="clearLogs()" style="padding:5px 10px;font-size:12px;">Очистить</button>
+          <button onclick="clearLogs()" data-i18n="btnClear" style="padding:5px 10px;font-size:12px;">Очистить</button>
         </div>
       </div>
     </div>
@@ -271,15 +327,16 @@ inline const char* kEmbeddedUiPart1 = R"HTML(<!DOCTYPE html>
 </div>
 
 <nav class="tabs">
-  <button class="tab active" onclick="switchTab('home', this)">Главная</button>
-  <button class="tab" onclick="switchTab('domains', this)">Домены</button>
-  <button class="tab" onclick="switchTab('logs', this)">Журнал</button>
+  <button class="tab active" onclick="switchTab('home', this)" data-i18n="tabHome">Главная</button>
+  <button class="tab" onclick="switchTab('domains', this)" data-i18n="tabDomains">Домены</button>
+  <button class="tab" onclick="switchTab('logs', this)" data-i18n="tabLogs">Журнал</button>
 </nav>
 )HTML";
 
 inline const char* kEmbeddedUiPart2 = R"HTML(
 <script>
 let currentTab = 'home';
+let currentLang = 'ru';
 let latencies = {};
 let lastState = null;
 
@@ -342,6 +399,10 @@ function renderServers(data) {
   }).join('');
 }
 
+function escHtml(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
 async function loadInitial() {
   const data = await api('/api/state?includeLogs=0');
   lastState = data;
@@ -357,6 +418,10 @@ async function loadInitial() {
   document.getElementById('chkAutostart').checked = c.autostart;
   document.getElementById('chkTray').checked = c.minimizeToTray;
   document.getElementById('chkLogging').checked = c.loggingEnabled;
+  document.getElementById('chkWarpEnabled').checked = !!c.warpEnabled;
+  document.getElementById('warpModeSel').value = c.warpRoutingMode || 'split';
+  currentLang = (c.language === 'en') ? 'en' : 'ru';
+  applyLang();
 
   document.getElementById('aiDomainsTxt').value = (c.aiDomains || []).join('\n');
   document.getElementById('whitelistTxt').value = (c.whitelistDomains || []).join('\n');
@@ -381,7 +446,7 @@ async function loadInitial() {
 
 function applyStatusView(data) {
   const ab = document.getElementById('adminBadge');
-  ab.textContent = data.isAdmin ? 'права ✓' : 'без прав';
+  ab.textContent = data.isAdmin ? t('adminOk') : t('adminNo');
   ab.className = data.isAdmin ? 'badge' : 'badge warn';
 
   const st = data.stats;
@@ -392,39 +457,72 @@ function applyStatusView(data) {
   document.getElementById('ramText').textContent = 'RAM: ' + (st.memoryBytes / (1024*1024)).toFixed(1) + ' MB';
 
   const proxyTxt = data.running
-    ? `<span class="ok">работает на 127.0.0.1:53${data.ipv6 ? ' + [::1]:53' : ''} ✓</span>`
-    : `<span class="err">остановлен</span>`;
+    ? `<span class="ok">${t('proxyOn')} 127.0.0.1:53${data.ipv6 ? ' + [::1]:53' : ''} ✓</span>`
+    : `<span class="err">${t('proxyOff')}</span>`;
   const dohTxt = data.browserDohDisabled
-    ? `<span class="ok">отключён политикой (трафик идёт через VeilDNS ✓)</span>`
-    : `активен (стандартный)`;
-  document.getElementById('statusLines').innerHTML =
-    `Прокси: ${proxyTxt}<br>` +
-    `Браузеры (DoH): ${dohTxt}<br>` +
-    `Кэш: ${st.cacheEntries} зап. | Домены AdBlock: ${st.domainCount} | AI: ${st.aiDomainCount}`;
+    ? `<span class="ok">${t('dohOff')}</span>`
+    : t('dohOn');
+  const w = data.warp || {};
+  let warpLine = '';
+  if (w.enabled) {
+    const ws = w.connected
+      ? `<span class="ok">${t('warpConn')} (${escHtml(w.mode)})</span>`
+      : (w.running ? `<span style="color:var(--amber);font-weight:600;">${t('warpConnecting')}</span>` : `<span class="err">${t('proxyOff')}</span>`);
+    warpLine = `<br>WARP: ${ws}`;
+  }
+  const statusHtml =
+    `${t('lblProxy')}: ${proxyTxt}<br>` +
+    `${t('lblDoh')}: ${dohTxt}<br>` +
+    `${t('lblCache')}: ${st.cacheEntries} | AdBlock: ${st.domainCount} | AI: ${st.aiDomainCount}` +
+    warpLine;
+  const statusEl = document.getElementById('statusLines');
+  if (statusEl.dataset.sig !== statusHtml) {
+    statusEl.innerHTML = statusHtml;
+    statusEl.dataset.sig = statusHtml;
+  }
+  const aiUpdEl = document.getElementById('aiLastUpdatedLbl');
+  if (aiUpdEl) {
+    const dt = (data.aiLastUpdated || '').trim();
+    aiUpdEl.textContent = dt ? (t('aiUpdatedLbl') + ': ' + dt) : t('aiNeverUpdated');
+  }
+  renderWarp(w);
 
   const evEl = document.getElementById('eventConsole');
-  evEl.textContent = (data.events && data.events.length) ? data.events.join('\n') : 'Готово к работе.';
-  evEl.scrollTop = evEl.scrollHeight;
+  const nextEv = (data.events && data.events.length) ? data.events.join('\n') : t('ready');
+  if (evEl.textContent !== nextEv) {
+    const atBottom = (evEl.scrollHeight - evEl.scrollTop - evEl.clientHeight) < 24;
+    evEl.textContent = nextEv;
+    if (atBottom) evEl.scrollTop = evEl.scrollHeight;
+  }
 
   if (currentTab === 'logs') {
     const box = document.getElementById('dnsLogs');
-    box.innerHTML = (data.logs || []).map(l => `
+    const logs = data.logs || [];
+    const sig = logs.map(l => `${l.timestamp || ''}|${l.domain}|${l.qtypeLabel}|${l.actionLabel}`).join(';');
+    if (box.dataset.sig !== sig) {
+      box.dataset.sig = sig;
+      box.innerHTML = logs.map(l => {
+        const safeDom = escHtml(l.domain);
+        const jsDom = escHtml(JSON.stringify(String(l.domain || '')));
+        return `
       <div class="log-row">
         <div class="row">
-          <strong style="font-size:13px;">${l.domain}</strong>
-          <span class="tnum" style="font-size:11px;color:var(--sec);">${l.qtypeLabel} • ${l.actionLabel}</span>
+          <strong style="font-size:13px;">${safeDom}</strong>
+          <span class="tnum" style="font-size:11px;color:var(--sec);">${escHtml(l.qtypeLabel)} • ${escHtml(l.actionLabel)}</span>
         </div>
         <div style="display:flex;gap:6px;margin-top:6px;">
-          <button class="chip" onclick="quickRule(0,'${l.domain}')">В белый</button>
-          <button class="chip" onclick="quickRule(1,'${l.domain}')">В AI</button>
-          <button class="chip" onclick="quickRule(2,'${l.domain}')">В блок</button>
+          <button class="chip" onclick="quickRule(0,${jsDom})">${t('chipWhite')}</button>
+          <button class="chip" onclick="quickRule(1,${jsDom})">${t('chipAi')}</button>
+          <button class="chip" onclick="quickRule(2,${jsDom})">${t('chipBlock')}</button>
         </div>
-      </div>`).join('');
+      </div>`;
+      }).join('');
+    }
   }
 }
 
 async function pollStatus() {
-  if (currentTab === 'domains') return; // Zero background polling on Domains tab
+  if (document.hidden || currentTab === 'domains') return; // Zero background polling when hidden or on Domains tab
   try {
     const inc = currentTab === 'logs' ? 1 : 0;
     const data = await api('/api/state?includeLogs=' + inc);
@@ -435,6 +533,7 @@ async function pollStatus() {
 
 async function saveFlags() {
   const body = {
+    language: currentLang,
     selectedAdapter: document.getElementById('adapterSel').value,
     adBlockEnabled: document.getElementById('chkAdBlock').checked,
     aiSplitEnabled: document.getElementById('chkAiSplit').checked,
@@ -445,10 +544,12 @@ async function saveFlags() {
     disableBrowserDoh: document.getElementById('chkBrowserDoh').checked,
     autostart: document.getElementById('chkAutostart').checked,
     minimizeToTray: document.getElementById('chkTray').checked,
-    loggingEnabled: document.getElementById('chkLogging').checked
+    loggingEnabled: document.getElementById('chkLogging').checked,
+    warpEnabled: document.getElementById('chkWarpEnabled').checked,
+    warpRoutingMode: document.getElementById('warpModeSel').value
   };
   await api('/api/flags', 'POST', body);
-  toast('Настройки сохранены');
+  toast(t('saved'));
   pollStatus();
 }
 
@@ -508,36 +609,253 @@ async function toggleAdList(id, enabled) {
 }
 
 async function updateAiCats() {
-  const btn = document.getElementById('btnUpdAi');
-  btn.disabled = true; btn.textContent = '...';
+  const b1 = document.getElementById('btnUpdAi');
+  const b2 = document.getElementById('btnUpdAiHome');
+  if (b1) { b1.disabled = true; b1.textContent = '...'; }
+  if (b2) { b2.disabled = true; b2.textContent = '...'; }
   const r = await api('/api/update_ai_categories', 'POST');
-  btn.disabled = false; btn.textContent = 'Обновить AI-категории';
-  toast('AI-категории обновлены: ' + r.count);
+  if (b1) { b1.disabled = false; b1.textContent = t('btnUpdAi'); }
+  if (b2) { b2.disabled = false; b2.textContent = t('btnUpdAi'); }
+  const el = document.getElementById('aiLastUpdatedLbl');
+  if (el && r.aiLastUpdated) el.textContent = t('aiUpdatedLbl') + ': ' + r.aiLastUpdated;
+  toast(t('btnUpdAi') + ': ' + (r.count || 0));
 }
 
 async function updateAdLists() {
   const btn = document.getElementById('btnUpdAd');
   btn.disabled = true; btn.textContent = '...';
   const r = await api('/api/update_ad_lists', 'POST');
-  btn.disabled = false; btn.textContent = 'Обновить списки';
-  toast('AdBlock обновлён: ' + r.count);
+  btn.disabled = false; btn.textContent = t('btnUpdAd');
+  toast(t('btnUpdAd') + ': ' + (r.count || 0));
 }
 
 async function quickRule(listType, domain) {
   await api('/api/quick_rule', 'POST', { listType, domain });
-  toast('Правило добавлено: ' + domain);
+  toast('+ ' + domain);
 }
 
-async function copyCfg() { await api('/api/copy_config', 'POST'); toast('Конфиг скопирован'); }
+async function copyCfg() { await api('/api/copy_config', 'POST'); toast(t('copyCfg') + ' ✓'); }
 async function pasteCfg() {
   const r = await api('/api/paste_config', 'POST');
-  toast(r.ok ? 'Конфиг применён' : 'Неверный формат конфига');
+  toast(r.ok ? (t('saved') + ' ✓') : 'Invalid config');
   if (r.ok) loadInitial();
+}
+)HTML";
+
+inline const char* kEmbeddedUiPart3 = R"HTML(
+function fmtBytes(b) {
+  if (!b || b < 1024) return (b || 0) + ' B';
+  if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+  return (b / 1048576).toFixed(2) + ' MB';
+}
+
+function renderWarp(w) {
+  const badge = document.getElementById('warpBadge');
+  const info = document.getElementById('warpInfo');
+  const btnInstall = document.getElementById('btnInstallWintun');
+  if (!badge || !info) return;
+
+  btnInstall.classList.toggle('hidden', !!w.wintun);
+
+  if (!w.wintun) {
+    badge.textContent = t('warpNoWintun');
+    badge.className = 'badge warn';
+  } else if (w.connected) {
+    badge.textContent = t('warpConn');
+    badge.className = 'badge';
+  } else if (w.running) {
+    badge.textContent = t('warpConnecting');
+    badge.className = 'badge warn';
+  } else if (w.enabled) {
+    badge.textContent = t('warpWaiting');
+    badge.className = 'badge warn';
+  } else {
+    badge.textContent = t('warpOff');
+    badge.className = 'badge warn';
+  }
+
+  let lines = [];
+  if (!w.wintun) {
+    lines.push(`<span class="err">${t('wintunMissing')}</span>`);
+  } else {
+    lines.push(`Wintun: <span class="ok">${t('wintunOk')}</span> | ${t('warpKeys')}: ${w.registered ? '✓' : t('warpKeysAuto')}`);
+  }
+  if (w.enabled || w.running) {
+    lines.push(`Endpoint: ${escHtml(w.endpoint || '—')} | IP: ${escHtml(w.assignedIpv4 || '—')} | ${t('warpRoutes')}: ${w.splitRoutes || 0}`);
+    lines.push(`${t('warpTraffic')}: ↑ ${fmtBytes(w.txBytes)} / ↓ ${fmtBytes(w.rxBytes)}`);
+  } else {
+    lines.push(t('warpZeroOv'));
+  }
+  if (w.lastError) {
+    lines.push(`<span class="err">${escHtml(w.lastError)}</span>`);
+  }
+  const warpHtml = lines.join('<br>');
+  if (info.dataset.sig !== warpHtml) {
+    info.innerHTML = warpHtml;
+    info.dataset.sig = warpHtml;
+  }
+}
+
+async function regenerateWarp() {
+  const btn = document.getElementById('btnWarpRegen');
+  btn.disabled = true; btn.textContent = '...';
+  const r = await api('/api/warp/regenerate', 'POST');
+  btn.disabled = false; btn.textContent = t('btnWarpRegen');
+  toast(r.ok ? (t('warpKeysOk') + (r.colo ? ' (' + r.colo + ')' : '')) : (r.message || 'WARP error'));
+  pollStatus();
+}
+
+async function setQuickWarp(mode) {
+  const chk = document.getElementById('chkWarpEnabled');
+  const sel = document.getElementById('warpModeSel');
+  if (mode === 'off') {
+    chk.checked = false;
+  } else {
+    chk.checked = true;
+    sel.value = mode;
+  }
+  await saveFlags();
+  pollStatus();
+}
+
+async function runDiagnostics() {
+  const out = document.getElementById('diagOut');
+  out.textContent = '...';
+  const r = await api('/api/diagnostics', 'POST');
+  const md = r.magicDnsReachable ? `OK (${r.magicDnsLatencyMs} ms)` : 'UNREACHABLE';
+  const dns = r.dnsRunning ? 'ON' : 'OFF';
+  const v6 = r.ipv6Listening ? 'ON' : 'OFF';
+  const adm = r.isAdmin ? 'YES' : 'NO';
+  out.textContent = `MagicDNS 217.144.190.216:443: ${md} | DNS: ${dns} | IPv6: ${v6} | Admin: ${adm}` + (r.warpError ? ` | WARP: ${r.warpError}` : '');
+}
+
+async function testDomain() {
+  const dom = (document.getElementById('testDomainInput').value || '').trim();
+  const qtype = parseInt(document.getElementById('testQtypeSel').value || '1', 10);
+  const out = document.getElementById('testDomainOut');
+  if (!dom) { out.textContent = ''; return; }
+  const r = await api('/api/test_domain', 'POST', { domain: dom, qtype });
+  out.textContent = r.ok ? `${dom} → ${r.result}` : 'Error';
+}
+
+async function installWintun() {
+  const btn = document.getElementById('btnInstallWintun');
+  btn.disabled = true; btn.textContent = '...';
+  const r = await api('/api/warp/install_wintun', 'POST');
+  btn.disabled = false; btn.textContent = t('btnInstallWintun');
+  toast(r.ok ? t('wintunInstalled') : (r.message || 'Install error'));
+  pollStatus();
+}
+)HTML";
+
+inline const char* kEmbeddedUiPart4 = R"HTML(
+const I18N = {
+  ru: {
+    copyCfg: 'Копировать конфиг', pasteCfg: 'Вставить конфиг',
+    statusTitle: 'Текущее состояние', restoreDoh: 'Вернуть DoH браузерам',
+    stTotalLbl: 'Запросов', stAdsLbl: 'Реклама', stAiLbl: 'AI-запросы', stLeakLbl: 'Anti-Leak / Кэш',
+    adapterTitle: 'Сетевой адаптер',
+    chkAdBlock: 'Блокировка рекламы', chkAiSplit: 'Раздельный AI DNS',
+    chkAntiLeak: 'Блок IPv6/QUIC (AAAA/SVCB)', chkFrag: 'Резать ClientHello по 3 байта',
+    chkVerifyTls: 'Проверять TLS-сертификат', chkQuicFw: 'Блок UDP:443 QUIC в Firewall',
+    chkBrowserDoh: 'Откл. встроенный DoH браузеров', chkAutostart: 'Автозапуск с Windows',
+    chkTray: 'Сворачивать в трей',
+    btnStart: 'Включить защиту DNS', btnStop: 'Отключить',
+    btnCheck: 'Проверить', btnPorts: 'Тест портов', btnClearCache: 'Сбросить кэш',
+    chkWarp: 'Включить WARP (MTU 1280)',
+    warpOptSplit: 'Split — только AI/зарубежные домены', warpOptFull: 'Global — весь трафик системы', warpOptOnly: 'WARP Only — без Split-DNS',
+    btnWarpRegen: 'Обновить ключи', btnInstallWintun: 'Скачать wintun.dll',
+    eventsTitle: 'Журнал событий', btnClear: 'Очистить', btnSaveTxt: 'Сохранить (.txt)',
+    aiServerTitle: 'AI / SmartDNS сервер', btnPing: 'Проверить задержку',
+    defServerTitle: 'Основной DNS сервер',
+    aiDomainsTitle: 'AI-домены (*. автоматически)', whitelistTitle: 'Исключения (Whitelist)',
+    adRulesTitle: 'Ручные правила AdBlock', btnSaveRules: 'Сохранить правила',
+    aiCatsTitle: 'AI-категории (v2fly)', btnUpdAi: 'Обновить AI-категории',
+    adListsTitle: 'Списки AdBlock', btnUpdAd: 'Обновить списки',
+    chkLogging: 'Вести журнал DNS',
+    tabHome: 'Главная', tabDomains: 'Домены', tabLogs: 'Журнал',
+    adminOk: 'права ✓', adminNo: 'без прав',
+    lblProxy: 'Прокси', lblDoh: 'Браузеры (DoH)', lblCache: 'Кэш',
+    proxyOn: 'работает на', proxyOff: 'остановлен',
+    dohOff: 'отключён политикой (трафик идёт через VeilDNS ✓)', dohOn: 'активен (стандартный)',
+    ready: 'Готово к работе.', saved: 'Настройки сохранены',
+    chipWhite: 'В белый', chipAi: 'В AI', chipBlock: 'В блок',
+    warpNoWintun: 'Нет wintun.dll', warpConn: 'Подключён ✓',
+    warpConnecting: 'Подключение...', warpWaiting: 'Ожидает запуска', warpOff: 'Отключён',
+    wintunMissing: 'wintun.dll не найден — нажмите «Скачать wintun.dll».',
+    wintunOk: 'установлен ✓', warpKeys: 'Ключи', warpKeysAuto: 'создадутся при запуске',
+    warpRoutes: 'Маршрутов', warpTraffic: 'Трафик',
+    warpZeroOv: 'Выключен (zero-overhead: нет сокета, адаптера и keepalive).',
+    warpKeysOk: 'Ключи WARP обновлены', wintunInstalled: 'wintun.dll установлен',
+    btnDiag: 'Диагностика', ruleTesterTitle: 'Проверка правила', btnTest: 'Проверить',
+    aiUpdatedLbl: 'Обновлено', aiNeverUpdated: 'Ещё не обновлялось'
+  },
+  en: {
+    copyCfg: 'Copy config', pasteCfg: 'Paste config',
+    statusTitle: 'Current status', restoreDoh: 'Restore browser DoH',
+    stTotalLbl: 'Queries', stAdsLbl: 'Ads', stAiLbl: 'AI queries', stLeakLbl: 'Anti-Leak / Cache',
+    adapterTitle: 'Network adapter',
+    chkAdBlock: 'Ad blocking', chkAiSplit: 'Split AI DNS',
+    chkAntiLeak: 'Block IPv6/QUIC (AAAA/SVCB)', chkFrag: 'Fragment ClientHello (3 B)',
+    chkVerifyTls: 'Verify TLS certificate', chkQuicFw: 'Block UDP:443 QUIC in Firewall',
+    chkBrowserDoh: 'Disable browser built-in DoH', chkAutostart: 'Launch with Windows',
+    chkTray: 'Minimize to tray',
+    btnStart: 'Enable DNS protection', btnStop: 'Disable',
+    btnCheck: 'Diagnose', btnPorts: 'Port test', btnClearCache: 'Clear cache',
+    chkWarp: 'Enable WARP (MTU 1280)',
+    warpOptSplit: 'Split — AI / foreign domains only', warpOptFull: 'Global — all system traffic', warpOptOnly: 'WARP Only — no Split-DNS',
+    btnWarpRegen: 'Regenerate keys', btnInstallWintun: 'Download wintun.dll',
+    eventsTitle: 'Event log', btnClear: 'Clear', btnSaveTxt: 'Save (.txt)',
+    aiServerTitle: 'AI / SmartDNS server', btnPing: 'Check latency',
+    defServerTitle: 'Default DNS server',
+    aiDomainsTitle: 'AI domains (*. automatic)', whitelistTitle: 'Whitelist',
+    adRulesTitle: 'Custom AdBlock rules', btnSaveRules: 'Save rules',
+    aiCatsTitle: 'AI categories (v2fly)', btnUpdAi: 'Update AI categories',
+    adListsTitle: 'AdBlock lists', btnUpdAd: 'Update lists',
+    chkLogging: 'Enable DNS query log',
+    tabHome: 'Home', tabDomains: 'Domains', tabLogs: 'Logs',
+    adminOk: 'admin ✓', adminNo: 'no admin',
+    lblProxy: 'Proxy', lblDoh: 'Browsers (DoH)', lblCache: 'Cache',
+    proxyOn: 'listening on', proxyOff: 'stopped',
+    dohOff: 'disabled by policy (routed via VeilDNS ✓)', dohOn: 'active (default)',
+    ready: 'Ready.', saved: 'Settings saved',
+    chipWhite: 'Whitelist', chipAi: 'AI', chipBlock: 'Block',
+    warpNoWintun: 'No wintun.dll', warpConn: 'Connected ✓',
+    warpConnecting: 'Connecting...', warpWaiting: 'Waiting to start', warpOff: 'Disabled',
+    wintunMissing: 'wintun.dll not found — click "Download wintun.dll".',
+    wintunOk: 'installed ✓', warpKeys: 'Keys', warpKeysAuto: 'auto-created on start',
+    warpRoutes: 'Routes', warpTraffic: 'Traffic',
+    warpZeroOv: 'Disabled (zero-overhead: no socket, adapter, or keepalives).',
+    warpKeysOk: 'WARP keys updated', wintunInstalled: 'wintun.dll installed',
+    btnDiag: 'Diagnostics', ruleTesterTitle: 'Rule tester', btnTest: 'Test',
+    aiUpdatedLbl: 'Last updated', aiNeverUpdated: 'Not updated yet'
+  }
+};
+
+function t(k) {
+  const dict = I18N[currentLang] || I18N.ru;
+  return dict[k] || I18N.ru[k] || k;
+}
+
+function applyLang() {
+  document.documentElement.lang = currentLang;
+  document.getElementById('btnLang').textContent = currentLang === 'ru' ? 'EN' : 'RU';
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    el.textContent = t(el.getAttribute('data-i18n'));
+  });
+  if (lastState) applyStatusView(lastState);
+}
+
+async function toggleLang() {
+  currentLang = currentLang === 'ru' ? 'en' : 'ru';
+  applyLang();
+  await saveFlags();
 }
 
 if (window.outerWidth > 720 || window.outerHeight > 700) {
   try { window.resizeTo(676, 656); } catch (_) {}
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollStatus(); });
 loadInitial();
 setInterval(pollStatus, 1800);
 </script>
@@ -547,9 +865,12 @@ setInterval(pollStatus, 1800);
 
 inline std::string embeddedUiHtml() {
     std::string out;
-    out.reserve(24576);
+    out.reserve(40960);
     out.append(kEmbeddedUiPart1);
+    out.append(kEmbeddedUiPart1b);
     out.append(kEmbeddedUiPart2);
+    out.append(kEmbeddedUiPart3);
+    out.append(kEmbeddedUiPart4);
     return out;
 }
 

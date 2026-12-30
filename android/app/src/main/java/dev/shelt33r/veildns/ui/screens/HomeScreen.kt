@@ -17,13 +17,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import dev.shelt33r.veildns.ui.icons.AppIcons
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +60,12 @@ fun HomeScreen(
     val vpnActive by repository.vpnActive.collectAsState()
     val stats by repository.stats.collectAsState()
     val warpStatus by repository.warpStatus.collectAsState()
+    val aiLastUpdated by repository.aiLastUpdated.collectAsState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var isUpdatingAi by remember { mutableStateOf(false) }
+    var diagOut by remember { mutableStateOf("") }
+    var testDomainInput by remember { mutableStateOf("") }
+    var testDomainOut by remember { mutableStateOf("") }
 
     val ramMb = stats.memoryBytes.toDouble() / (1024.0 * 1024.0)
 
@@ -135,8 +148,92 @@ fun HomeScreen(
             }
         }
 
-        // Cloudflare WARP (optional WireGuard congestion bypass)
-        item(key = "warp_card") {
+            item(key = "ai_update_card", contentType = "ai_update_card") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .veilCard(16.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = s.aiCategoriesTitle,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (aiLastUpdated.isNotBlank()) "${s.aiUpdatedLabel}: $aiLastUpdated" else s.aiNeverUpdated,
+                            style = VeilColors.TechMonoStyle.copy(color = VeilColors.SecondaryText)
+                        )
+                    }
+                    Button(
+                        enabled = !isUpdatingAi,
+                        onClick = {
+                            scope.launch {
+                                isUpdatingAi = true
+                                val count = repository.downloadEnabledAiCategories()
+                                repository.showBanner("${s.updateAiCategories}: $count")
+                                isUpdatingAi = false
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = VeilColors.Accent)
+                    ) {
+                        Text(if (isUpdatingAi) "..." else s.updateAiCategories, color = Color.White, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            item(key = "rule_tester_card", contentType = "rule_tester_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .veilCard(16.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = s.ruleTesterTitle,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = testDomainInput,
+                            onValueChange = { testDomainInput = it },
+                            placeholder = { Text("chatgpt.com") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                testDomainOut = if (testDomainInput.isBlank()) "" else {
+                                    "${testDomainInput.trim()} → ${repository.testDomainRule(testDomainInput)}"
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = VeilColors.AiBlue)
+                        ) {
+                            Text(s.btnCheck, color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                    if (testDomainOut.isNotEmpty()) {
+                        Text(
+                            text = testDomainOut,
+                            style = VeilColors.TechMonoStyle.copy(color = VeilColors.SecondaryText)
+                        )
+                    }
+                }
+            }
+
+            // Cloudflare WARP (optional WireGuard congestion bypass)
+            item(key = "warp_card", contentType = "warp_card") {
             val statusColor = when (warpStatus.state) {
                 WarpConnectionState.CONNECTED -> VeilColors.ActiveGreen
                 WarpConnectionState.CONNECTING -> VeilColors.WarningAmber
@@ -209,6 +306,65 @@ fun HomeScreen(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = VeilColors.AiBlue
                         )
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val modes = listOf(
+                        s.warpQuickOff to (null as WarpRoutingMode?),
+                        "Split" to WarpRoutingMode.SPLIT,
+                        "Global" to WarpRoutingMode.GLOBAL
+                    )
+                    modes.forEach { (label, mode) ->
+                        val selected = if (mode == null) !config.warpEnabled else (config.warpEnabled && config.warpRoutingMode == mode)
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else VeilColors.SecondaryText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) VeilColors.AiBlue.copy(alpha = 0.28f) else VeilColors.ElevatedSurface)
+                                .clickable {
+                                    repository.updateConfig { cfg ->
+                                        if (mode == null) cfg.copy(warpEnabled = false)
+                                        else cfg.copy(warpEnabled = true, warpRoutingMode = mode)
+                                    }
+                                    if (vpnActive) {
+                                        val reconf = Intent(context, VeilVpnService::class.java).apply {
+                                            action = VeilVpnService.ACTION_RECONFIGURE
+                                        }
+                                        runCatching { context.startService(reconf) }
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = s.btnCheck,
+                        color = VeilColors.Accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(VeilColors.Accent.copy(alpha = 0.14f))
+                            .clickable {
+                                scope.launch {
+                                    diagOut = "..."
+                                    val d = repository.runDiagnostics()
+                                    diagOut = if (d.ok) "OK (${d.latencyMs} ms)" else d.message
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                if (diagOut.isNotEmpty()) {
+                    Text(
+                        text = diagOut,
+                        style = VeilColors.TechMonoStyle.copy(color = VeilColors.SecondaryText)
                     )
                 }
             }

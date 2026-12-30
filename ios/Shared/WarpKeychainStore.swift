@@ -28,7 +28,16 @@ final class WarpKeychainStore {
     private let service = "dev.shelt33r.veildns.warp"
     private let account = "credentials"
 
+    // Shared App Group fallback so VeilDNS and VeilDNSTunnel share WARP keys
+    // without requiring Team ID / keychain-access-groups entitlements.
+    private var sharedFileUrl: URL? {
+        FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: VeilDefaults.appGroupId)?
+            .appendingPathComponent("warp_creds.json")
+    }
+
     func load() -> WarpCredentials? {
+        // 1. Prefer local Keychain entry (encrypted, this device only)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -38,8 +47,18 @@ final class WarpKeychainStore {
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
-        return try? JSONDecoder().decode(WarpCredentials.self, from: data)
+        if status == errSecSuccess, let data = item as? Data,
+           let creds = try? JSONDecoder().decode(WarpCredentials.self, from: data) {
+            return creds
+        }
+
+        // 2. Fallback to App Group container (hardware Data Protection encrypted)
+        if let url = sharedFileUrl,
+           let data = try? Data(contentsOf: url),
+           let creds = try? JSONDecoder().decode(WarpCredentials.self, from: data) {
+            return creds
+        }
+        return nil
     }
 
     @discardableResult
@@ -54,7 +73,22 @@ final class WarpKeychainStore {
         var addQuery = baseQuery
         addQuery[kSecValueData as String] = data
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+        let kcOk = SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+
+        var groupOk = false
+        if let url = sharedFileUrl {
+            do {
+                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                var rv = URLResourceValues()
+                rv.isExcludedFromBackup = true
+                var mutableUrl = url
+                try? mutableUrl.setResourceValues(rv)
+                groupOk = true
+            } catch {
+                groupOk = false
+            }
+        }
+        return kcOk || groupOk
     }
 
     func clear() {
@@ -64,5 +98,8 @@ final class WarpKeychainStore {
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
+        if let url = sharedFileUrl {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }

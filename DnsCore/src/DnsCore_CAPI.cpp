@@ -5,6 +5,7 @@
 #include "DnsCore/WarpSession.hpp"
 
 #include <cstring>
+#include <new>
 
 struct VeilDnsContext {
     veildns::SplitRouter router;
@@ -14,7 +15,11 @@ struct VeilDnsContext {
 extern "C" {
 
 VeilDnsHandle veildns_create(size_t cache_capacity) {
-    return new VeilDnsContext(cache_capacity > 0 ? cache_capacity : 2048);
+    try {
+        return new (std::nothrow) VeilDnsContext(cache_capacity > 0 ? cache_capacity : 2048);
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 void veildns_destroy(VeilDnsHandle handle) {
@@ -99,7 +104,12 @@ int32_t veildns_process_ip_packet(VeilDnsHandle handle,
                                   char* out_domain,
                                   size_t out_domain_cap,
                                   uint16_t* out_qtype) {
-    if (!handle || !in_packet) return VEILDNS_ACTION_DROP;
+    if (!handle || !in_packet) {
+        if (out_len) *out_len = 0;
+        if (out_domain && out_domain_cap > 0) out_domain[0] = '\0';
+        if (out_qtype) *out_qtype = 0;
+        return VEILDNS_ACTION_DROP;
+    }
     size_t produced = 0;
     veildns::DnsQueryInfo info;
     const auto action = handle->router.processIpPacket(in_packet, in_len, now_sec, out_packet, out_cap, produced, &info);
@@ -123,7 +133,12 @@ int32_t veildns_process_dns_query(VeilDnsHandle handle,
                                   char* out_domain,
                                   size_t out_domain_cap,
                                   uint16_t* out_qtype) {
-    if (!handle || !in_dns) return VEILDNS_ACTION_DROP;
+    if (!handle || !in_dns) {
+        if (out_len) *out_len = 0;
+        if (out_domain && out_domain_cap > 0) out_domain[0] = '\0';
+        if (out_qtype) *out_qtype = 0;
+        return VEILDNS_ACTION_DROP;
+    }
     size_t produced = 0;
     veildns::DnsQueryInfo info;
     const auto action = handle->router.processDnsQuery(in_dns, in_len, now_sec, out_dns, out_cap, produced, &info);
@@ -166,7 +181,7 @@ size_t veildns_fragment_client_hello(const uint8_t* data,
     if (!out_chunks || max_chunks == 0) {
         return veildns::computeClientHelloChunks(data, len, chunk_size, nullptr, 0);
     }
-    constexpr size_t kStackMax = 512;
+    constexpr size_t kStackMax = 128;
     veildns::FragmentChunk tmp[kStackMax];
     const size_t limit = max_chunks < kStackMax ? max_chunks : kStackMax;
     const size_t total = veildns::computeClientHelloChunks(data, len, chunk_size, tmp, limit);
@@ -262,20 +277,28 @@ size_t veildns_search_rules(VeilDnsHandle handle,
                             size_t limit,
                             char* out_buf,
                             size_t out_cap) {
-    if (!handle) return 0;
-    std::string lines;
-    const size_t total = handle->router.searchRules(
-        list_type,
-        query ? std::string_view(query) : std::string_view{},
-        offset,
-        limit,
-        lines);
-    if (out_buf && out_cap > 0) {
-        const size_t n = lines.size() < (out_cap - 1) ? lines.size() : (out_cap - 1);
-        if (n > 0) std::memcpy(out_buf, lines.data(), n);
-        out_buf[n] = '\0';
+    if (!handle) {
+        if (out_buf && out_cap > 0) out_buf[0] = '\0';
+        return 0;
     }
-    return total;
+    try {
+        std::string lines;
+        const size_t total = handle->router.searchRules(
+            list_type,
+            query ? std::string_view(query) : std::string_view{},
+            offset,
+            limit,
+            lines);
+        if (out_buf && out_cap > 0) {
+            const size_t n = lines.size() < (out_cap - 1) ? lines.size() : (out_cap - 1);
+            if (n > 0) std::memcpy(out_buf, lines.data(), n);
+            out_buf[n] = '\0';
+        }
+        return total;
+    } catch (...) {
+        if (out_buf && out_cap > 0) out_buf[0] = '\0';
+        return 0;
+    }
 }
 
 struct VeilWarpSession {

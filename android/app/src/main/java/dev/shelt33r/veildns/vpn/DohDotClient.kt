@@ -65,6 +65,7 @@ object DohDotClient {
             sslSocket = sslFactory.createSocket(transportSocket, host, port, true) as SSLSocket
             val params = sslSocket.sslParameters
             params.serverNames = listOf(SNIHostName(host))
+            params.endpointIdentificationAlgorithm = "HTTPS"
             sslSocket.sslParameters = params
             sslSocket.soTimeout = READ_TIMEOUT_MS
             sslSocket.startHandshake()

@@ -1,4 +1,5 @@
 #include "WebUiServer.hpp"
+#include "DnsCore/IpRouteTable.hpp"
 #include "DnsTransport.hpp"
 #include "EmbeddedUi.hpp"
 #include "WarpDesktop.hpp"
@@ -7,6 +8,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include <chrono>
 #include <fstream>
 #include <future>
 #include <sstream>
@@ -74,6 +76,12 @@ WebUiServer::WebUiServer(DesktopConfig& config, LocalDnsServer& dnsServer)
             config_.selectedAdapter = adapters.front().alias;
         }
     }
+    dnsServer_.setAiResolvedCallback([this](const std::string& domain, const uint32_t* ips, size_t count, uint32_t ttl) {
+        if (veildns::IpRouteTable::isExcludedDomesticDomain(domain)) return;
+        for (size_t i = 0; i < count; ++i) {
+            warpTunnel_.addSplitRoute(ips[i], ttl);
+        }
+    });
     reloadCoreRules();
 }
 
@@ -112,7 +120,7 @@ void WebUiServer::stop() {
     if (s != kInvalid) closesocket(static_cast<SOCKET>(s));
     if (acceptThread_.joinable()) acceptThread_.join();
     std::unique_lock<std::mutex> lk(clientMtx_);
-    clientCv_.wait(lk, [this]() { return activeClients_.load() == 0; });
+    clientCv_.wait_for(lk, std::chrono::seconds(2), [this]() { return activeClients_.load() == 0; });
 }
 
 void WebUiServer::acceptLoop() {
@@ -148,8 +156,9 @@ void WebUiServer::handleClient(uintptr_t clientSock) {
     char buf[4096];
     size_t headerEnd = std::string::npos;
     size_t contentLen = 0;
+    constexpr size_t kMaxReqSize = 2u * 1024u * 1024u;
 
-    while (raw.size() < 2u * 1024u * 1024u) {
+    while (raw.size() < kMaxReqSize) {
         int r = recv(s, buf, sizeof(buf), 0);
         if (r <= 0) break;
         raw.append(buf, static_cast<size_t>(r));
@@ -161,6 +170,7 @@ void WebUiServer::handleClient(uintptr_t clientSock) {
                 if (cl == std::string::npos) cl = hdr.find("content-length:");
                 if (cl != std::string::npos) {
                     contentLen = static_cast<size_t>(std::strtoul(hdr.c_str() + cl + 15, nullptr, 10));
+                    if (contentLen > kMaxReqSize) contentLen = kMaxReqSize;
                 }
             }
         }
@@ -177,6 +187,26 @@ void WebUiServer::handleClient(uintptr_t clientSock) {
     std::istringstream reqLine(raw.substr(0, raw.find("\r\n")));
     std::string method, path;
     reqLine >> method >> path;
+
+    // Basic CSRF guard: if a browser sends an Origin header to /api/*, require localhost/127.0.0.1
+    if (path.rfind("/api/", 0) == 0) {
+        std::string hdrLower = raw.substr(0, headerEnd);
+        for (char& c : hdrLower) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        size_t oPos = hdrLower.find("\norigin:");
+        if (oPos != std::string::npos) {
+            size_t oEnd = hdrLower.find("\r\n", oPos + 1);
+            std::string origin = hdrLower.substr(oPos + 8, (oEnd == std::string::npos ? hdrLower.size() : oEnd) - (oPos + 8));
+            if (origin.find("127.0.0.1") == std::string::npos && origin.find("localhost") == std::string::npos) {
+                const char* forbid = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                send(s, forbid, static_cast<int>(std::strlen(forbid)), 0);
+                closesocket(s);
+                return;
+            }
+        }
+    }
+
     std::string body = raw.substr(headerEnd + 4);
 
     std::string contentType = "application/json; charset=utf-8";
@@ -190,7 +220,12 @@ void WebUiServer::handleClient(uintptr_t clientSock) {
          << "Connection: close\r\n\r\n"
          << respBody;
     std::string out = resp.str();
-    send(s, out.data(), static_cast<int>(out.size()), 0);
+    size_t sentTotal = 0;
+    while (sentTotal < out.size()) {
+        int n = send(s, out.data() + sentTotal, static_cast<int>(out.size() - sentTotal), 0);
+        if (n <= 0) break;
+        sentTotal += static_cast<size_t>(n);
+    }
     closesocket(s);
 }
 
@@ -215,9 +250,56 @@ void WebUiServer::reloadCoreRules() {
     dnsServer_.applyConfig(config_, extraAi, extraAd);
 }
 
+void WebUiServer::syncWarpTunnelLocked() {
+    if (dnsServer_.isRunning() && config_.warpEnabled) {
+        auto st = warpTunnel_.status();
+        const bool isFull = (config_.warpRoutingMode == "full" || config_.warpRoutingMode == "global" || config_.warpRoutingMode == "warp_only");
+        const std::string targetMode = isFull
+            ? (config_.warpRoutingMode == "warp_only" ? "warp_only" : "global")
+            : "split";
+        if (st.running && st.routingMode != targetMode) {
+            warpTunnel_.stop();
+            st.running = false;
+        }
+        if (!st.running) {
+            std::string err;
+            if (warpTunnel_.start(targetMode, config_.warpMtu, err)) {
+                if (targetMode == "split") {
+                    dnsServer_.clearCache();
+                }
+                dnsServer_.logEvent("✓ WARP tunnel started (" + targetMode + ", MTU " + std::to_string(config_.warpMtu) + ")");
+            } else {
+                dnsServer_.logEvent("✗ WARP error: " + err);
+            }
+        }
+    } else if (warpTunnel_.isRunning()) {
+        warpTunnel_.stop();
+        dnsServer_.logEvent("i WARP tunnel stopped");
+    }
+}
+
 void WebUiServer::startProtection() {
     std::lock_guard<std::mutex> lock(stateMutex_);
     reloadCoreRules();
+    // Ensure selected adapter is actually up; fall back to the first active adapter if stale.
+    auto adapters = WindowsSystem::listNetworkAdapters();
+    if (!adapters.empty()) {
+        bool foundUp = false;
+        for (const auto& a : adapters) {
+            if (a.alias == config_.selectedAdapter) {
+                foundUp = true;
+                break;
+            }
+        }
+        if (!foundUp) {
+            const std::string prev = config_.selectedAdapter;
+            config_.selectedAdapter = adapters.front().alias;
+            saveConfigToDisk(config_);
+            if (!prev.empty()) {
+                dnsServer_.logEvent("i Adapter '" + prev + "' is down, switched to '" + config_.selectedAdapter + "'");
+            }
+        }
+    }
     std::string err;
     if (!dnsServer_.start(err)) {
         dnsServer_.logEvent("✗ " + err);
@@ -237,10 +319,15 @@ void WebUiServer::startProtection() {
         WindowsSystem::setQuicFirewallBlocked(true, logMsg);
         dnsServer_.logEvent(logMsg);
     }
+    syncWarpTunnelLocked();
 }
 
 void WebUiServer::stopProtection() {
     std::lock_guard<std::mutex> lock(stateMutex_);
+    if (warpTunnel_.isRunning()) {
+        warpTunnel_.stop();
+        dnsServer_.logEvent("i WARP tunnel stopped");
+    }
     std::string logMsg;
     dnsServer_.stop();
     WindowsSystem::restoreAdapterDns(config_.selectedAdapter, logMsg);
@@ -251,17 +338,62 @@ void WebUiServer::stopProtection() {
     }
 }
 
+std::string WebUiServer::buildWarpStatusJson() const {
+    static bool s_wintunChecked = false;
+    static bool s_wintunCached = false;
+    if (!s_wintunChecked) {
+        s_wintunCached = veildns::desktop::WarpDesktop::isWintunAvailable();
+        s_wintunChecked = true;
+    }
+    // Zero-overhead when WARP is disabled: avoid DPAPI disk reads on every UI poll
+    veildns::desktop::DesktopWarpCredentials creds;
+    const bool hasCreds = config_.warpEnabled
+        ? veildns::desktop::WarpDesktop::loadCredentialsDpapi(creds)
+        : false;
+    const bool wintun = s_wintunCached;
+    const auto st = warpTunnel_.status();
+    const std::string ep = !st.endpoint.empty() ? st.endpoint : (creds.endpointHost + ":" + std::to_string(creds.endpointPort));
+    const std::string ipv4 = !st.assignedIpv4.empty() ? st.assignedIpv4 : creds.assignedIpv4;
+    std::ostringstream oss;
+    oss << "{\"ok\":true,\"enabled\":" << (config_.warpEnabled ? "true" : "false")
+        << ",\"running\":" << (st.running ? "true" : "false")
+        << ",\"connected\":" << (st.connected ? "true" : "false")
+        << ",\"mode\":\"" << jsonEscape(config_.warpRoutingMode) << "\""
+        << ",\"mtu\":" << config_.warpMtu
+        << ",\"registered\":" << (hasCreds ? "true" : "false")
+        << ",\"wintun\":" << (wintun ? "true" : "false")
+        << ",\"endpoint\":\"" << jsonEscape(ep) << "\""
+        << ",\"assignedIpv4\":\"" << jsonEscape(ipv4) << "\""
+        << ",\"txBytes\":" << st.txBytes
+        << ",\"rxBytes\":" << st.rxBytes
+        << ",\"splitRoutes\":" << st.splitRouteCount
+        << ",\"lastError\":\"" << jsonEscape(st.lastError) << "\"}";
+    return oss.str();
+}
+
 std::string WebUiServer::buildStateJson(bool includeLogs) {
     auto stats = dnsServer_.getStats();
-    auto adapters = WindowsSystem::listNetworkAdapters();
+    // Cache adapter enumeration for 10 seconds to reduce polling overhead
+    static std::vector<NetworkAdapterInfo> s_cachedAdapters;
+    static auto s_lastAdapterScan = std::chrono::steady_clock::time_point{};
+    const auto nowSteady = std::chrono::steady_clock::now();
+    if (s_cachedAdapters.empty() ||
+        std::chrono::duration_cast<std::chrono::seconds>(nowSteady - s_lastAdapterScan).count() >= 10) {
+        s_cachedAdapters = WindowsSystem::listNetworkAdapters();
+        s_lastAdapterScan = nowSteady;
+    }
+    const auto& adapters = s_cachedAdapters;
     auto events = dnsServer_.getEvents(80);
+    const std::string aiUpdated = readFileText(dataDirectoryPath() + "\\ai_categories\\last_updated.txt");
 
     std::ostringstream oss;
     oss << "{\"isAdmin\":" << (WindowsSystem::isRunningAsAdmin() ? "true" : "false")
         << ",\"running\":" << (dnsServer_.isRunning() ? "true" : "false")
         << ",\"ipv6\":" << (dnsServer_.isIpv6Listening() ? "true" : "false")
         << ",\"browserDohDisabled\":" << (WindowsSystem::isBrowserDohDisabledByPolicy() ? "true" : "false")
+        << ",\"aiLastUpdated\":\"" << jsonEscape(aiUpdated) << "\""
         << ",\"config\":" << configToJson(config_)
+        << ",\"warp\":" << buildWarpStatusJson()
         << ",\"stats\":{\"totalQueries\":" << stats.totalQueries
         << ",\"adsBlocked\":" << stats.adsBlocked
         << ",\"aiRouted\":" << stats.aiRouted
@@ -326,18 +458,31 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
 
     if (path == "/api/start") {
         startProtection();
-        return dnsServer_.isRunning()
-            ? "{\"ok\":true,\"message\":\"Защита DNS включена\"}"
-            : "{\"ok\":false,\"message\":\"Ошибка запуска (нужны права Администратора)\"}";
+        const bool isEn = (config_.language == "en");
+        if (dnsServer_.isRunning()) {
+            return isEn ? "{\"ok\":true,\"message\":\"DNS protection enabled\"}"
+                        : "{\"ok\":true,\"message\":\"Защита DNS включена\"}";
+        }
+        return isEn ? "{\"ok\":false,\"message\":\"Failed to start (Administrator rights required)\"}"
+                    : "{\"ok\":false,\"message\":\"Ошибка запуска (нужны права Администратора)\"}";
     }
 
     if (path == "/api/stop") {
         stopProtection();
-        return "{\"ok\":true,\"message\":\"Защита DNS остановлена, DNS сброшен\"}";
+        const bool isEn = (config_.language == "en");
+        return isEn ? "{\"ok\":true,\"message\":\"DNS protection stopped, DNS restored\"}"
+                    : "{\"ok\":true,\"message\":\"Защита DNS остановлена, DNS сброшен\"}";
     }
 
     if (path == "/api/flags") {
         std::lock_guard<std::mutex> lock(stateMutex_);
+        const std::string oldAdapter = config_.selectedAdapter;
+        const bool oldAutostart = config_.autostart;
+        const bool oldWarpEnabled = config_.warpEnabled;
+        const std::string oldWarpMode = config_.warpRoutingMode;
+        const bool oldBlockQuic = config_.blockQuicFirewall;
+        const bool oldDisableDoh = config_.disableBrowserDoh;
+
         jsonExtractString(body, "selectedAdapter", config_.selectedAdapter);
         jsonExtractBool(body, "adBlockEnabled", config_.adBlockEnabled);
         jsonExtractBool(body, "aiSplitEnabled", config_.aiSplitEnabled);
@@ -349,11 +494,44 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
         jsonExtractBool(body, "autostart", config_.autostart);
         jsonExtractBool(body, "minimizeToTray", config_.minimizeToTray);
         jsonExtractBool(body, "loggingEnabled", config_.loggingEnabled);
+        jsonExtractString(body, "language", config_.language);
+        config_.language = (config_.language == "en") ? "en" : "ru";
         jsonExtractBool(body, "warpEnabled", config_.warpEnabled);
         jsonExtractString(body, "warpRoutingMode", config_.warpRoutingMode);
-        WindowsSystem::setAutostart(config_.autostart);
+        if (config_.warpRoutingMode == "full") config_.warpRoutingMode = "global";
+        if (config_.warpRoutingMode != "global" && config_.warpRoutingMode != "warp_only") {
+            config_.warpRoutingMode = "split";
+        }
+        if (dnsServer_.isRunning() && oldAdapter != config_.selectedAdapter) {
+            std::string dnsLog;
+            if (!oldAdapter.empty()) {
+                WindowsSystem::restoreAdapterDns(oldAdapter, dnsLog);
+                dnsServer_.logEvent(dnsLog);
+            }
+            if (WindowsSystem::applyLocalDnsToAdapter(config_.selectedAdapter, dnsServer_.isIpv6Listening(), dnsLog)) {
+                dnsServer_.logEvent("✓ " + dnsLog);
+            } else {
+                dnsServer_.logEvent("! " + dnsLog);
+            }
+        }
+        if (oldAutostart != config_.autostart) {
+            WindowsSystem::setAutostart(config_.autostart);
+        }
+        if (dnsServer_.isRunning() && oldBlockQuic != config_.blockQuicFirewall) {
+            std::string fwLog;
+            WindowsSystem::setQuicFirewallBlocked(config_.blockQuicFirewall, fwLog);
+            dnsServer_.logEvent(fwLog);
+        }
+        if (oldDisableDoh != config_.disableBrowserDoh) {
+            std::string dohLog;
+            WindowsSystem::setBrowserDohDisabled(config_.disableBrowserDoh, dohLog);
+            dnsServer_.logEvent(dohLog);
+        }
         saveConfigToDisk(config_);
         reloadCoreRules();
+        if (oldWarpEnabled != config_.warpEnabled || oldWarpMode != config_.warpRoutingMode) {
+            syncWarpTunnelLocked();
+        }
         return "{\"ok\":true}";
     }
 
@@ -411,12 +589,23 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
                 total += static_cast<int>(splitLines(txt).size());
             }
         }
+        std::string updatedStamp;
+        if (isAi) {
+            SYSTEMTIME st{};
+            GetLocalTime(&st);
+            char stampBuf[32] = {};
+            std::snprintf(stampBuf, sizeof(stampBuf), "%04u-%02u-%02u %02u:%02u",
+                          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+            updatedStamp = stampBuf;
+            writeFileText(dir + "\\last_updated.txt", updatedStamp);
+        }
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
             reloadCoreRules();
         }
         dnsServer_.logEvent((isAi ? "✓ AI categories updated: " : "✓ AdBlock lists updated: ") + std::to_string(total));
-        return "{\"ok\":true,\"count\":" + std::to_string(total) + "}";
+        return "{\"ok\":true,\"count\":" + std::to_string(total) +
+               (isAi ? (",\"aiLastUpdated\":\"" + jsonEscape(updatedStamp) + "\"") : "") + "}";
     }
 
     if (path == "/api/ping") {
@@ -499,26 +688,73 @@ std::string WebUiServer::routeRequest(const std::string& /*method*/,
     }
 
     if (path == "/api/warp/status") {
-        veildns::desktop::DesktopWarpCredentials creds;
-        bool hasCreds = veildns::desktop::WarpDesktop::loadCredentialsDpapi(creds);
-        bool wintun = veildns::desktop::WarpDesktop::isWintunAvailable();
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        return buildWarpStatusJson();
+    }
+
+    if (path == "/api/test_domain") {
+        std::string dom;
+        int qtype = 1;
+        jsonExtractString(body, "domain", dom);
+        jsonExtractInt(body, "qtype", qtype);
+        std::string res = dnsServer_.testDomainRule(dom, static_cast<uint16_t>(qtype > 0 ? qtype : 1));
+        return std::string("{\"ok\":true,\"domain\":\"") + jsonEscape(dom) + "\",\"result\":\"" + jsonEscape(res) + "\"}";
+    }
+
+    if (path == "/api/diagnostics") {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        DnsUpstream md = config_.activeDefaultUpstream();
+        auto probes = DnsTransport::testPorts(md);
+        bool reachable = false;
+        long long latencyMs = -1;
+        for (const auto& p : probes) {
+            if (p.port == 443 && p.reachable) {
+                reachable = true;
+                latencyMs = p.latencyMs;
+                break;
+            }
+        }
+        const auto wSt = warpTunnel_.status();
         std::ostringstream oss;
-        oss << "{\"ok\":true,\"enabled\":" << (config_.warpEnabled ? "true" : "false")
-            << ",\"mode\":\"" << jsonEscape(config_.warpRoutingMode) << "\""
-            << ",\"mtu\":" << config_.warpMtu
-            << ",\"registered\":" << (hasCreds ? "true" : "false")
-            << ",\"wintun\":" << (wintun ? "true" : "false")
-            << ",\"endpoint\":\"" << jsonEscape(creds.endpointHost) << ":" << creds.endpointPort << "\"}";
+        oss << "{\"ok\":true"
+            << ",\"magicDnsReachable\":" << (reachable ? "true" : "false")
+            << ",\"magicDnsLatencyMs\":" << latencyMs
+            << ",\"dnsRunning\":" << (dnsServer_.isRunning() ? "true" : "false")
+            << ",\"ipv6Listening\":" << (dnsServer_.isIpv6Listening() ? "true" : "false")
+            << ",\"isAdmin\":" << (WindowsSystem::isRunningAsAdmin() ? "true" : "false")
+            << ",\"warpEnabled\":" << (config_.warpEnabled ? "true" : "false")
+            << ",\"warpRunning\":" << (wSt.running ? "true" : "false")
+            << ",\"warpConnected\":" << (wSt.connected ? "true" : "false")
+            << ",\"warpError\":\"" << jsonEscape(wSt.lastError) << "\"}";
         return oss.str();
+    }
+
+    if (path == "/api/warp/install_wintun") {
+        std::string err;
+        if (!veildns::desktop::WarpDesktop::installWintun(err)) {
+            dnsServer_.logEvent("✗ Wintun install failed: " + err);
+            return std::string("{\"ok\":false,\"message\":\"") + jsonEscape(err) + "\"}";
+        }
+        dnsServer_.logEvent("✓ wintun.dll installed");
+        return "{\"ok\":true,\"message\":\"wintun.dll установлен\"}";
     }
 
     if (path == "/api/warp/regenerate") {
         veildns::desktop::DesktopWarpCredentials creds;
         std::string err;
         if (!veildns::desktop::WarpDesktop::registerNewAccount(creds, err)) {
+            dnsServer_.logEvent("✗ WARP keygen failed: " + err);
             return std::string("{\"ok\":false,\"message\":\"") + jsonEscape(err) + "\"}";
         }
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            if (warpTunnel_.isRunning()) {
+                warpTunnel_.stop();
+                syncWarpTunnelLocked();
+            }
+        }
         std::string colo = veildns::desktop::WarpDesktop::fetchNearestColo();
+        dnsServer_.logEvent("✓ WARP keys updated (" + creds.endpointHost + (colo.empty() ? "" : ", " + colo) + ")");
         std::ostringstream oss;
         oss << "{\"ok\":true,\"endpoint\":\"" << jsonEscape(creds.endpointHost) << ":" << creds.endpointPort
             << "\",\"colo\":\"" << jsonEscape(colo) << "\",\"ipv4\":\"" << jsonEscape(creds.assignedIpv4) << "\"}";

@@ -6,6 +6,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -33,6 +37,10 @@ import java.net.DatagramSocket
 
 class VeilVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tunWriteLock = Any()
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastNetworkHandle: Long = 0L
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
     private var packetJob: Job? = null
@@ -122,6 +130,7 @@ class VeilVpnService : VpnService() {
         }
         tunInterface = pfd
         repository.setVpnActive(true)
+        registerNetworkCallback()
 
         packetJob = serviceScope.launch {
             runPacketLoop(pfd)
@@ -206,7 +215,7 @@ class VeilVpnService : VpnService() {
                     socket.receive(rxPkt)
                     val decoded = WarpNative.decryptTransport(handle, rxBuf, rxPkt.length, ipOut)
                     if (decoded > 0) {
-                        synchronized(tunOut) {
+                        synchronized(tunWriteLock) {
                             runCatching { tunOut.write(ipOut, 0, decoded) }
                         }
                     }
@@ -376,7 +385,7 @@ class VeilVpnService : VpnService() {
                     NativeDnsCore.ACTION_CACHE_HIT -> {
                         val outLen = outMeta[0]
                         if (outLen > 0) {
-                            synchronized(output) {
+                            synchronized(tunWriteLock) {
                                 runCatching { output.write(outBuf, 0, outLen) }
                             }
                         }
@@ -449,15 +458,18 @@ class VeilVpnService : VpnService() {
         val (domain, qtype) = extractQuestion(dnsQuery)
         if (domain.isNotEmpty()) {
             val nowSec = System.currentTimeMillis() / 1000L
-            repository.core.cachePut(
-                domain = domain,
-                qtype = qtype,
-                qclass = 1,
-                dnsResp = dnsResp,
-                dnsRespLen = dnsResp.size,
-                ttlSec = 120,
-                nowSec = nowSec
-            )
+            val parsedTtl = extractMinTtl(dnsResp, defaultTtl = 60, maxTtl = 3600)
+            if (parsedTtl > 0) {
+                repository.core.cachePut(
+                    domain = domain,
+                    qtype = qtype,
+                    qclass = 1,
+                    dnsResp = dnsResp,
+                    dnsRespLen = dnsResp.size,
+                    ttlSec = parsedTtl,
+                    nowSec = nowSec
+                )
+            }
             if (cfg.warpEnabled) {
                 val added = repository.core.recordResolvedIps(domain, dnsResp, dnsResp.size, nowSec)
                 if (added > 0 && cfg.warpRoutingMode == WarpRoutingMode.SPLIT) {
@@ -486,7 +498,7 @@ class VeilVpnService : VpnService() {
         }
 
         val replyPacket = wrapIpv4UdpReply(reqPacket, ipHeaderLen, dnsResp) ?: return
-        synchronized(output) {
+        synchronized(tunWriteLock) {
             runCatching { output.write(replyPacket) }
         }
     }
@@ -588,9 +600,101 @@ class VeilVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        unregisterNetworkCallback()
         stopTunnel()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun registerNetworkCallback() {
+        unregisterNetworkCallback()
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val handle = network.networkHandle
+                if (lastNetworkHandle != 0L && lastNetworkHandle != handle) {
+                    lastNetworkHandle = handle
+                    val cfg = repository.config.value
+                    val pfd = tunInterface
+                    if (cfg.warpEnabled && pfd != null) {
+                        serviceScope.launch {
+                            stopWarpSession()
+                            startWarpSession(pfd)
+                        }
+                    }
+                } else {
+                    lastNetworkHandle = handle
+                }
+            }
+        }
+        networkCallback = cb
+        runCatching { cm.registerNetworkCallback(req, cb) }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
+    private fun extractMinTtl(dnsResp: ByteArray, defaultTtl: Int, maxTtl: Int): Int {
+        if (dnsResp.size < 12) return defaultTtl
+        val qdCount = ((dnsResp[4].toInt() and 0xFF) shl 8) or (dnsResp[5].toInt() and 0xFF)
+        val anCount = ((dnsResp[6].toInt() and 0xFF) shl 8) or (dnsResp[7].toInt() and 0xFF)
+        if (anCount == 0) return defaultTtl
+        var offset = 12
+        for (q in 0 until qdCount) {
+            while (offset < dnsResp.size) {
+                val len = dnsResp[offset].toInt() and 0xFF
+                if (len == 0) {
+                    offset += 1
+                    break
+                }
+                if ((len and 0xC0) == 0xC0) {
+                    offset += 2
+                    break
+                }
+                offset += 1 + len
+            }
+            offset += 4
+            if (offset > dnsResp.size) return defaultTtl
+        }
+        var minTtl = Int.MAX_VALUE
+        var found = false
+        for (a in 0 until anCount) {
+            while (offset < dnsResp.size) {
+                val len = dnsResp[offset].toInt() and 0xFF
+                if (len == 0) {
+                    offset += 1
+                    break
+                }
+                if ((len and 0xC0) == 0xC0) {
+                    offset += 2
+                    break
+                }
+                offset += 1 + len
+            }
+            if (offset + 10 > dnsResp.size) break
+            val ttlLong = ((dnsResp[offset + 4].toLong() and 0xFFL) shl 24) or
+                ((dnsResp[offset + 5].toLong() and 0xFFL) shl 16) or
+                ((dnsResp[offset + 6].toLong() and 0xFFL) shl 8) or
+                (dnsResp[offset + 7].toLong() and 0xFFL)
+            val rdLen = ((dnsResp[offset + 8].toInt() and 0xFF) shl 8) or (dnsResp[offset + 9].toInt() and 0xFF)
+            offset += 10
+            if (offset + rdLen > dnsResp.size) break
+            offset += rdLen
+            val ttl = ttlLong.coerceIn(0L, maxTtl.toLong()).toInt()
+            if (!found || ttl < minTtl) {
+                minTtl = ttl
+                found = true
+            }
+        }
+        return if (found) minTtl else defaultTtl
     }
 
     companion object {

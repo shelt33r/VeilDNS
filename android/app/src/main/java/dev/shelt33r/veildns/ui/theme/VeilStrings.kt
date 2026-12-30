@@ -70,7 +70,11 @@ data class VeilStrings(
     val warpMtuLabel: String,
     val warpRegenerateKeys: String,
     val warpKeysRegenerated: String,
-    val warpColoPrefix: String
+    val warpColoPrefix: String,
+    val aiUpdatedLabel: String,
+    val aiNeverUpdated: String,
+    val ruleTesterTitle: String,
+    val warpQuickOff: String
 )
 
 val RuStrings = VeilStrings(
@@ -141,7 +145,11 @@ val RuStrings = VeilStrings(
     warpMtuLabel = "MTU 1280",
     warpRegenerateKeys = "Перегенерировать ключи WARP",
     warpKeysRegenerated = "Ключи WARP обновлены",
-    warpColoPrefix = "Узел"
+    warpColoPrefix = "Узел",
+    aiUpdatedLabel = "Обновлено",
+    aiNeverUpdated = "Ещё не обновлялось",
+    ruleTesterTitle = "Проверка правила",
+    warpQuickOff = "Выкл"
 )
 
 val EnStrings = VeilStrings(
@@ -212,7 +220,11 @@ val EnStrings = VeilStrings(
     warpMtuLabel = "MTU 1280",
     warpRegenerateKeys = "Regenerate WARP keys",
     warpKeysRegenerated = "WARP keys regenerated",
-    warpColoPrefix = "Node"
+    warpColoPrefix = "Node",
+    aiUpdatedLabel = "Last updated",
+    aiNeverUpdated = "Not updated yet",
+    ruleTesterTitle = "Rule tester",
+    warpQuickOff = "Off"
 )
 
 fun veilStringsFor(lang: String): VeilStrings = if (lang == "en") EnStrings else RuStrings

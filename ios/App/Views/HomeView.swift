@@ -2,6 +2,10 @@ import SwiftUI
 
 struct HomeView: View {
     @EnvironmentObject private var controller: DnsController
+    @State private var isUpdatingAi = false
+    @State private var diagOut = ""
+    @State private var testDomainInput = ""
+    @State private var testDomainOut = ""
     private var s: VeilStrings { VeilStrings(controller.config.language) }
     private var oled: Bool { controller.config.oledMode }
 
@@ -78,6 +82,126 @@ struct HomeView: View {
                         }
                     }
                     .tint(VeilTheme.aiBlue)
+                    HStack(spacing: 8) {
+                        Button(s.isRu ? "Выкл" : "Off") {
+                            controller.updateConfig { $0.warpEnabled = false }
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(!controller.config.warpEnabled ? .white : VeilTheme.secondaryText)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(!controller.config.warpEnabled ? VeilTheme.aiBlue.opacity(0.28) : VeilTheme.elevatedSurface)
+                        .cornerRadius(8)
+
+                        Button("Split") {
+                            controller.updateConfig { $0.warpEnabled = true; $0.warpRoutingMode = "split" }
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor((controller.config.warpEnabled && controller.config.warpRoutingMode == "split") ? .white : VeilTheme.secondaryText)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background((controller.config.warpEnabled && controller.config.warpRoutingMode == "split") ? VeilTheme.aiBlue.opacity(0.28) : VeilTheme.elevatedSurface)
+                        .cornerRadius(8)
+
+                        Button("Global") {
+                            controller.updateConfig { $0.warpEnabled = true; $0.warpRoutingMode = "global" }
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor((controller.config.warpEnabled && controller.config.warpRoutingMode == "global") ? .white : VeilTheme.secondaryText)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background((controller.config.warpEnabled && controller.config.warpRoutingMode == "global") ? VeilTheme.aiBlue.opacity(0.28) : VeilTheme.elevatedSurface)
+                        .cornerRadius(8)
+
+                        Spacer()
+
+                        Button(s.btnCheck) {
+                            Task {
+                                diagOut = "..."
+                                let res = await DohDotTransport.shared.testPorts(for: controller.config.activeDefaultUpstream())
+                                if let p = res.first(where: { $0.port == 443 }) {
+                                    diagOut = p.reachable ? "OK (:443 \(p.latencyMs) ms)" : "UNREACHABLE (:443)"
+                                } else {
+                                    diagOut = "DONE"
+                                }
+                            }
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(VeilTheme.accent)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(VeilTheme.accent.opacity(0.14))
+                        .cornerRadius(8)
+                    }
+                    if !diagOut.isEmpty {
+                        Text(diagOut)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(VeilTheme.secondaryText)
+                    }
+                }
+                .padding(14)
+                .veilCard(oled: oled)
+
+                // AI Categories (v2fly) quick update + last updated date
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(s.aiCategories)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.white)
+                        Text(controller.aiLastUpdated.isEmpty
+                             ? s.aiNeverUpdated
+                             : "\(s.aiUpdatedLabel): \(controller.aiLastUpdated)")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundColor(VeilTheme.secondaryText)
+                    }
+                    Spacer()
+                    Button {
+                        Task {
+                            isUpdatingAi = true
+                            let count = await controller.downloadEnabledAiCategories()
+                            controller.showBanner("\(s.updateAiCategories): \(count)")
+                            isUpdatingAi = false
+                        }
+                    } label: {
+                        Text(isUpdatingAi ? "..." : s.updateAiCategories)
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(VeilTheme.accent)
+                            .cornerRadius(8)
+                    }
+                    .disabled(isUpdatingAi)
+                }
+                .padding(14)
+                .veilCard(oled: oled)
+
+                // Zero-battery on-demand rule tester
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(s.isRu ? "Проверка правила" : "Rule tester")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(.white)
+                    HStack(spacing: 8) {
+                        TextField("chatgpt.com", text: $testDomainInput)
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundColor(.white)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .padding(8)
+                            .background(VeilTheme.elevatedSurface)
+                            .cornerRadius(8)
+                        Button(s.btnCheck) {
+                            let d = testDomainInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            testDomainOut = d.isEmpty ? "" : "\(d) → \(controller.testDomainRule(d, qtype: 1))"
+                        }
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(VeilTheme.aiBlue)
+                        .cornerRadius(8)
+                    }
+                    if !testDomainOut.isEmpty {
+                        Text(testDomainOut)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(VeilTheme.secondaryText)
+                    }
                 }
                 .padding(14)
                 .veilCard(oled: oled)

@@ -4,6 +4,7 @@
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mswsock.h>
 
 #include <chrono>
 #include <cstring>
@@ -18,12 +19,40 @@ uint64_t nowEpochSec() {
             std::chrono::system_clock::now().time_since_epoch()).count());
 }
 
+void disableUdpConnReset(SOCKET s) {
+    BOOL newBehavior = FALSE;
+    DWORD bytesReturned = 0;
+    WSAIoctl(s, SIO_UDP_CONNRESET, &newBehavior, sizeof(newBehavior),
+             nullptr, 0, &bytesReturned, nullptr, nullptr);
+}
+
+bool sendServFail(SOCKET s,
+                  const uint8_t* query,
+                  size_t queryLen,
+                  const std::vector<uint8_t>& clientAddr) {
+    if (!query || queryLen < 12) return false;
+    std::vector<uint8_t> resp(query, query + queryLen);
+    // QR=1 (response), preserve opcode & RD, RA=1, RCODE=2 (SERVFAIL)
+    resp[2] = static_cast<uint8_t>((query[2] & 0x79u) | 0x80u);
+    resp[3] = static_cast<uint8_t>(0x82u);
+    resp[6] = 0; resp[7] = 0;   // ANCOUNT
+    resp[8] = 0; resp[9] = 0;   // NSCOUNT
+    resp[10] = 0; resp[11] = 0; // ARCOUNT
+    return sendto(s, reinterpret_cast<const char*>(resp.data()), static_cast<int>(resp.size()), 0,
+                  reinterpret_cast<const sockaddr*>(clientAddr.data()), static_cast<int>(clientAddr.size())) != SOCKET_ERROR;
+}
+
 } // namespace
 
 LocalDnsServer::LocalDnsServer() : router_(2048) {}
 
 LocalDnsServer::~LocalDnsServer() {
     stop();
+}
+
+void LocalDnsServer::setAiResolvedCallback(AiResolvedCallback cb) {
+    std::lock_guard<std::mutex> lock(cfgMutex_);
+    aiResolvedCb_ = std::move(cb);
 }
 
 void LocalDnsServer::applyConfig(const DesktopConfig& cfg,
@@ -69,8 +98,9 @@ bool LocalDnsServer::start(std::string& outError) {
         outError = "Failed to create IPv4 UDP socket";
         return false;
     }
-    BOOL reuse = TRUE;
-    setsockopt(s4, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    BOOL exclusive = TRUE;
+    setsockopt(s4, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+    disableUdpConnReset(s4);
     sockaddr_in addr4{};
     addr4.sin_family = AF_INET;
     addr4.sin_port = htons(53);
@@ -89,7 +119,8 @@ bool LocalDnsServer::start(std::string& outError) {
     // Optional IPv6 loopback listener (::1:53)
     SOCKET s6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
     if (s6 != INVALID_SOCKET) {
-        setsockopt(s6, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+        setsockopt(s6, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+        disableUdpConnReset(s6);
         DWORD v6only = 1;
         setsockopt(s6, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6only), sizeof(v6only));
         sockaddr_in6 addr6{};
@@ -127,7 +158,7 @@ void LocalDnsServer::stop() {
     if (thread6_.joinable()) thread6_.join();
 
     std::unique_lock<std::mutex> lk(workerMtx_);
-    workerCv_.wait(lk, [this]() { return activeWorkers_.load() == 0; });
+    workerCv_.wait_for(lk, std::chrono::seconds(2), [this]() { return activeWorkers_.load() == 0; });
     logEvent("i Local DNS proxy stopped");
 }
 
@@ -191,9 +222,11 @@ void LocalDnsServer::handleQuery(uintptr_t sockHandle,
     }
 
     DesktopConfig cfgCopy;
+    AiResolvedCallback cbCopy;
     {
         std::lock_guard<std::mutex> lock(cfgMutex_);
         cfgCopy = cfg_;
+        cbCopy = aiResolvedCb_;
     }
 
     const DnsUpstream upstream = (action == veildns::RouteAction::ForwardAi)
@@ -201,10 +234,26 @@ void LocalDnsServer::handleQuery(uintptr_t sockHandle,
         : cfgCopy.activeDefaultUpstream();
 
     std::vector<uint8_t> resp;
-    if (DnsTransport::forward(query, queryLen, upstream,
-                              cfgCopy.verifyTlsCert,
-                              cfgCopy.tlsFragmentEnabled,
-                              cfgCopy.tlsFragmentSize, resp) && running_.load()) {
+    bool ok = DnsTransport::forward(query, queryLen, upstream,
+                                    cfgCopy.verifyTlsCert,
+                                    cfgCopy.tlsFragmentEnabled,
+                                    cfgCopy.tlsFragmentSize, resp);
+    if (!ok && running_.load()) {
+        // Retry once (transient TCP/TLS/DPI reset); if fragmented failed, retry without fragmentation.
+        ok = DnsTransport::forward(query, queryLen, upstream,
+                                   cfgCopy.verifyTlsCert,
+                                   false,
+                                   cfgCopy.tlsFragmentSize, resp);
+    }
+    if (ok && running_.load()) {
+        if (action == veildns::RouteAction::ForwardAi && info.qtype == veildns::kDnsTypeA && cbCopy) {
+            uint32_t ips[16] = {};
+            uint32_t minTtl = 300;
+            const size_t n = veildns::extractIpv4Answers(resp.data(), resp.size(), ips, 16, minTtl);
+            if (n > 0) {
+                cbCopy(std::string(info.qname, info.qnameLen), ips, n, minTtl);
+            }
+        }
         if (info.qnameLen > 0) {
             uint32_t ttl = veildns::extractMinTtl(resp.data(), resp.size(), 60, 3600);
             router_.cachePut(std::string_view(info.qname, info.qnameLen), info.qtype, info.qclass,
@@ -212,6 +261,10 @@ void LocalDnsServer::handleQuery(uintptr_t sockHandle,
         }
         sendto(s, reinterpret_cast<const char*>(resp.data()), static_cast<int>(resp.size()), 0,
                reinterpret_cast<const sockaddr*>(clientAddr.data()), static_cast<int>(clientAddr.size()));
+    } else if (running_.load()) {
+        const std::string qnameStr(info.qname, info.qnameLen);
+        logEvent("! Upstream failed (" + upstream.name + "): " + (qnameStr.empty() ? "?" : qnameStr));
+        sendServFail(s, query, queryLen, clientAddr);
     }
 }
 
@@ -239,7 +292,7 @@ void LocalDnsServer::logEvent(const std::string& msg) {
     std::lock_guard<std::mutex> lock(eventMutex_);
     events_.push_back(msg);
     if (events_.size() > 200) {
-        events_.erase(events_.begin());
+        events_.pop_front();
     }
 }
 
@@ -256,7 +309,9 @@ std::vector<veildns::LogEntry> LocalDnsServer::getRecentLogs(size_t maxEntries) 
 
 std::vector<std::string> LocalDnsServer::getEvents(size_t maxEvents) const {
     std::lock_guard<std::mutex> lock(eventMutex_);
-    if (events_.size() <= maxEvents) return events_;
+    if (events_.size() <= maxEvents) {
+        return std::vector<std::string>(events_.begin(), events_.end());
+    }
     return std::vector<std::string>(events_.end() - static_cast<ptrdiff_t>(maxEvents), events_.end());
 }
 
@@ -265,6 +320,59 @@ std::string LocalDnsServer::exportEventsText() const {
     std::ostringstream oss;
     for (const auto& e : events_) oss << e << "\r\n";
     return oss.str();
+}
+
+std::string LocalDnsServer::testDomainRule(const std::string& domain, uint16_t qtype) const {
+    if (domain.empty()) return "INVALID";
+    std::string clean = domain;
+    for (char& ch : clean) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    while (!clean.empty() && clean.back() == '.') clean.pop_back();
+    if (clean.empty()) return "INVALID";
+
+    // Build a temporary query packet on stack and evaluate via SplitRouter (no logging/stats mutation?
+    // Use searchRules exact/suffix check to stay strictly read-only and zero side effects).
+    std::string found;
+    auto matchesList = [&](int32_t listType) -> bool {
+        std::string_view view(clean);
+        size_t pos = 0;
+        while (true) {
+            std::string_view suffix = view.substr(pos);
+            found.clear();
+            router_.searchRules(listType, suffix, 0, 50, found);
+            size_t lineStart = 0;
+            while (lineStart < found.size()) {
+                size_t nl = found.find('\n', lineStart);
+                std::string_view line = (nl == std::string::npos)
+                    ? std::string_view(found).substr(lineStart)
+                    : std::string_view(found).substr(lineStart, nl - lineStart);
+                if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+                if (line == suffix) return true;
+                if (nl == std::string::npos) break;
+                lineStart = nl + 1;
+            }
+            size_t dot = view.find('.', pos);
+            if (dot == std::string_view::npos) break;
+            pos = dot + 1;
+        }
+        return false;
+    };
+
+    DesktopConfig cfg;
+    {
+        std::lock_guard<std::mutex> lk(cfgMutex_);
+        cfg = cfg_;
+    }
+    if (matchesList(0)) return "WHITELIST -> DEFAULT";
+    if (cfg.adBlockEnabled && matchesList(2)) return "ADBLOCK -> BLOCK (0.0.0.0)";
+    if (cfg.aiSplitEnabled && matchesList(1)) {
+        if (cfg.antiLeakEnabled && (qtype == 28 || qtype == 64 || qtype == 65 || qtype == 255)) {
+            return "AI SPLIT -> ANTI-LEAK (EMPTY NOERROR)";
+        }
+        return "AI SPLIT -> AI UPSTREAM";
+    }
+    return "DEFAULT UPSTREAM";
 }
 
 } // namespace desktop

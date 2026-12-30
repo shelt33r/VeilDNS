@@ -176,6 +176,8 @@ bool WindowsSystem::applyLocalDnsToAdapter(const std::string& adapterAlias, bool
     }
 
     std::wstring aliasW = utf8ToWide(adapterAlias);
+    // Strip embedded quotes so netsh argument quoting cannot break
+    aliasW.erase(std::remove(aliasW.begin(), aliasW.end(), L'"'), aliasW.end());
     std::wstring cmd4 = L"netsh interface ipv4 set dnsservers name=\"" + aliasW + L"\" source=static address=127.0.0.1 validate=no";
     int rc4 = runHiddenProcess(cmd4);
     if (enableIpv6) {
@@ -199,13 +201,47 @@ bool WindowsSystem::restoreAdapterDns(const std::string& adapterAlias, std::stri
         return false;
     }
     std::wstring aliasW = utf8ToWide(adapterAlias);
-    std::wstring cmd4 = L"netsh interface ipv4 set dnsservers name=\"" + aliasW + L"\" source=dhcp";
+    aliasW.erase(std::remove(aliasW.begin(), aliasW.end(), L'"'), aliasW.end());
+
+    // Prefer restoring backed-up static DNS entries if dns_backup.txt exists and is non-empty
+    std::string backupContent;
+    {
+        std::ifstream ifs(backupDnsPath());
+        if (ifs.is_open()) {
+            std::getline(ifs, backupContent);
+        }
+    }
+    std::vector<std::string> backedUpV4;
+    if (!backupContent.empty()) {
+        size_t pos = 0;
+        while (pos < backupContent.size()) {
+            size_t comma = backupContent.find(',', pos);
+            size_t end = (comma == std::string::npos) ? backupContent.size() : comma;
+            std::string ip = backupContent.substr(pos, end - pos);
+            if (!ip.empty() && ip != "127.0.0.1" && ip.find(':') == std::string::npos) {
+                backedUpV4.push_back(ip);
+            }
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+        }
+    }
+
+    int rc4 = 0;
+    if (!backedUpV4.empty()) {
+        rc4 = runHiddenProcess(L"netsh interface ipv4 set dnsservers name=\"" + aliasW + L"\" source=static address=" + utf8ToWide(backedUpV4[0]) + L" validate=no");
+        for (size_t i = 1; i < backedUpV4.size(); ++i) {
+            runHiddenProcess(L"netsh interface ipv4 add dnsservers name=\"" + aliasW + L"\" address=" + utf8ToWide(backedUpV4[i]) + L" index=" + std::to_wstring(i + 1) + L" validate=no");
+        }
+    } else {
+        rc4 = runHiddenProcess(L"netsh interface ipv4 set dnsservers name=\"" + aliasW + L"\" source=dhcp");
+    }
     std::wstring cmd6 = L"netsh interface ipv6 set dnsservers name=\"" + aliasW + L"\" source=dhcp";
-    int rc4 = runHiddenProcess(cmd4);
     runHiddenProcess(cmd6);
     flushWindowsDnsCache();
     outLog = (rc4 == 0)
-        ? "Adapter DNS restored to DHCP (" + adapterAlias + ")"
+        ? (backedUpV4.empty()
+            ? "Adapter DNS restored to DHCP (" + adapterAlias + ")"
+            : "Adapter DNS restored from backup (" + adapterAlias + ")")
         : "Could not restore DNS on " + adapterAlias + " (run as Admin)";
     return rc4 == 0;
 }
@@ -415,17 +451,31 @@ bool WindowsSystem::openUiWindow(int port) {
     return launched;
 }
 
+void WindowsSystem::closeUiWindow() {
+    EnumWindows([](HWND hwnd, LPARAM) -> BOOL {
+        if (!IsWindowVisible(hwnd) && !IsIconic(hwnd)) return TRUE;
+        wchar_t title[128] = {};
+        GetWindowTextW(hwnd, title, 128);
+        if (wcsncmp(title, L"VeilDNS Desktop", 15) == 0) {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+        return TRUE;
+    }, 0);
+}
+
 bool WindowsSystem::copyTextToClipboard(const std::string& text) {
     if (!OpenClipboard(nullptr)) return false;
     EmptyClipboard();
     bool ok = false;
-    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1);
+    std::wstring wtext = utf8ToWide(text);
+    const size_t bytes = (wtext.size() + 1) * sizeof(wchar_t);
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes);
     if (hg) {
         void* ptr = GlobalLock(hg);
         if (ptr) {
-            std::memcpy(ptr, text.c_str(), text.size() + 1);
+            std::memcpy(ptr, wtext.c_str(), bytes);
             GlobalUnlock(hg);
-            if (SetClipboardData(CF_TEXT, hg) != nullptr) {
+            if (SetClipboardData(CF_UNICODETEXT, hg) != nullptr) {
                 ok = true;
                 hg = nullptr; // ownership transferred to clipboard
             }
@@ -439,11 +489,11 @@ bool WindowsSystem::copyTextToClipboard(const std::string& text) {
 std::string WindowsSystem::readTextFromClipboard() {
     std::string out;
     if (!OpenClipboard(nullptr)) return out;
-    HANDLE h = GetClipboardData(CF_TEXT);
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (h) {
-        const char* p = static_cast<const char*>(GlobalLock(h));
+        const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(h));
         if (p) {
-            out = p;
+            out = wideToUtf8(p);
             GlobalUnlock(h);
         }
     }

@@ -564,11 +564,11 @@ private fun AiDomainsSubTab(
         }
 
         if (searchQuery.isNotBlank()) {
-            items(
+            itemsIndexed(
                 items = filteredAiDomains,
-                key = { d -> "match_$d" },
-                contentType = { "domain_match" }
-            ) { domain ->
+                key = { idx, d -> "match_${idx}_$d" },
+                contentType = { _, _ -> "domain_match" }
+            ) { _, domain ->
                 Text(
                     text = domain,
                     style = EditorTextStyle,

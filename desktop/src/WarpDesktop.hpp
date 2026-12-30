@@ -29,7 +29,9 @@ public:
     static bool generateKeypair(std::vector<uint8_t>& outPriv32, std::vector<uint8_t>& outPub32);
     static bool registerNewAccount(DesktopWarpCredentials& outCreds, std::string& outError);
     static std::string fetchNearestColo();
+    static std::string wintunDllPath();
     static bool isWintunAvailable();
+    static bool installWintun(std::string& outError);
 };
 
 } // namespace veildns::desktop

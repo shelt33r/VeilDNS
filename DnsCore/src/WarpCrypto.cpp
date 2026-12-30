@@ -213,14 +213,19 @@ void b2sCompress(Blake2sCtx& ctx, bool last) {
 }
 
 void b2sUpdate(Blake2sCtx& ctx, const uint8_t* in, size_t inLen) {
-    for (size_t i = 0; i < inLen; ++i) {
+    size_t off = 0;
+    while (off < inLen) {
         if (ctx.c == 64) {
             ctx.t[0] += 64;
             if (ctx.t[0] < 64) ctx.t[1]++;
             b2sCompress(ctx, false);
             ctx.c = 0;
         }
-        ctx.b[ctx.c++] = in[i];
+        const size_t space = 64 - ctx.c;
+        const size_t take = (inLen - off) < space ? (inLen - off) : space;
+        std::memcpy(ctx.b + ctx.c, in + off, take);
+        ctx.c += take;
+        off += take;
     }
 }
 
@@ -263,6 +268,8 @@ void chacha20Block(uint8_t out[64], const uint8_t key[32], uint32_t counter, con
         chachaQr(w, 3, 4,  9, 14);
     }
     for (int i = 0; i < 16; ++i) store32le(out + 4 * i, w[i] + s[i]);
+    secureZero(s, sizeof(s));
+    secureZero(w, sizeof(w));
 }
 
 void chacha20Xor(uint8_t* out, const uint8_t* in, size_t len,
@@ -508,6 +515,12 @@ void x25519Base(uint8_t out[32], const uint8_t scalar[32]) {
 void blake2s(uint8_t* out, size_t outLen,
              const uint8_t* key, size_t keyLen,
              const uint8_t* in, size_t inLen) {
+    if (!out || outLen == 0 || outLen > 32) {
+        return;
+    }
+    if (keyLen > 64) {
+        keyLen = 64;
+    }
     Blake2sCtx ctx;
     ctx.outLen = outLen;
     for (int i = 0; i < 8; ++i) ctx.h[i] = kB2sIv[i];
@@ -556,6 +569,7 @@ void hmacBlake2s(uint8_t out[32],
     while (ctx.c < 64) ctx.b[ctx.c++] = 0;
     b2sCompress(ctx, true);
     for (size_t i = 0; i < 32; ++i) inner[i] = static_cast<uint8_t>((ctx.h[i >> 2] >> (8 * (i & 3))) & 0xFF);
+    secureZero(&ctx, sizeof(ctx));
 
     uint8_t outerIn[96];
     std::memcpy(outerIn, opad, 64);

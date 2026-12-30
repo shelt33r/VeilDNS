@@ -15,17 +15,35 @@ final class DnsController: ObservableObject {
     @Published var stats: VeilStats = VeilStats()
     @Published var logs: [VeilLogEntry] = []
     @Published var statusBanner: String? = nil
+    @Published var aiLastUpdated: String = ""
     /// Populated strictly on-demand when user taps "Ping Servers" (-1 = unreachable).
     @Published var serverLatencies: [String: Int] = [:]
 
     private let store = AppGroupStore.shared
     private var tunnelManager: NETunnelProviderManager?
+    private var vpnStatusObserver: NSObjectProtocol?
 
     init() {
         config = AppGroupStore.shared.loadConfig()
         stats = AppGroupStore.shared.loadStats()
         logs = AppGroupStore.shared.loadLogs()
+        aiLastUpdated = AppGroupStore.shared.loadAiLastUpdated()
+        vpnStatusObserver = NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshManagerState()
+            }
+        }
         Task { await refreshManagerState() }
+    }
+
+    deinit {
+        if let obs = vpnStatusObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
     }
 
     func updateConfig(_ transform: (inout VeilConfig) -> Void) {
@@ -92,7 +110,56 @@ final class DnsController: ObservableObject {
             }
         }
         store.saveAiCategoryRules(combined.joined(separator: "\n"))
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        let stamp = df.string(from: Date())
+        store.saveAiLastUpdated(stamp)
+        aiLastUpdated = stamp
         return total
+    }
+
+    func downloadEnabledAdBlockLists() async -> Int {
+        var combined: [String] = []
+        var total = 0
+        for list in config.adBlockLists where list.enabled {
+            guard let url = URL(string: list.url) else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 12)
+            req.setValue("VeilDNS/1.0", forHTTPHeaderField: "User-Agent")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let text = String(data: data, encoding: .utf8) {
+                combined.append(text)
+                total += text.split(separator: "\n").filter {
+                    let t = $0.trimmingCharacters(in: .whitespaces)
+                    return !t.isEmpty && !t.hasPrefix("#") && !t.hasPrefix("!")
+                }.count
+            }
+        }
+        store.saveAdBlockListRules(combined.joined(separator: "\n"))
+        return total
+    }
+
+    func testDomainRule(_ rawDomain: String, qtype: Int) -> String {
+        let clean = rawDomain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !clean.isEmpty else { return "INVALID" }
+        func matchesSuffix(_ list: [String]) -> Bool {
+            for rule in list {
+                let r = rule.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if r.isEmpty || r.hasPrefix("#") { continue }
+                if clean == r || clean.hasSuffix("." + r) { return true }
+            }
+            return false
+        }
+        if matchesSuffix(config.whitelistDomains) { return "WHITELIST -> DEFAULT" }
+        if config.adBlockEnabled && matchesSuffix(config.customAdBlockRules) { return "ADBLOCK -> BLOCK" }
+        if config.aiSplitEnabled && matchesSuffix(config.aiDomains) {
+            if config.antiLeakEnabled && (qtype == 28 || qtype == 64 || qtype == 65 || qtype == 255) {
+                return "AI SPLIT -> ANTI-LEAK"
+            }
+            return "AI SPLIT -> AI UPSTREAM"
+        }
+        return "DEFAULT UPSTREAM"
     }
 
     func pingAllServers() async {

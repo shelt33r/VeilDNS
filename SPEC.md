@@ -61,8 +61,8 @@ flowchart LR
 
 ### 3.3 Optional Cloudflare WARP (WireGuard)
 - **Zero-Overhead default:** disabled by default (`warpEnabled: false`); no WireGuard session, UDP socket, or keepalive packets are created.
-- **Native module (`android/app/src/main/cpp/warp/`):** zero-dependency C++17 `X25519`, `BLAKE2s`, `ChaCha20-Poly1305`, and `Noise_IKpsk2` handshake with Cloudflare WARP 3-byte `client_id` reserved header.
-- **Account registration & storage:** `POST https://api.cloudflareclient.com/v0a2158/reg`; keys, `client_id`, `reserved`, and endpoint are encrypted via Android Keystore AES-256-GCM.
+- **Unified `DnsCore` module (`DnsCore/src/WarpCrypto.cpp`, `WarpSession.cpp`, `DnsCore_CAPI.h`):** zero-dependency C++17 `X25519`, `BLAKE2s`, `ChaCha20-Poly1305`, and `Noise_IKpsk2` handshake with Cloudflare WARP 3-byte `client_id` reserved header, shared across Android, iOS, and Windows.
+- **Account registration & storage:** `POST https://api.cloudflareclient.com/v0a2158/reg`; keys, `client_id`, `reserved`, and endpoint are stored in Android Keystore AES-256-GCM, iOS Keychain, and Windows DPAPI (`%APPDATA%\VeilDNS\warp_creds.dpapi`).
 - **Dynamic Split-Routing (`IpRouteTable`):**
   - `split` (default when WARP is enabled): routes only IPs resolved from AI/foreign domain categories (excluding `.by`, `.ru`, `.рф`, `.бел` and local/CGNAT subnets `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`).
   - `global`: routes all foreign IPv4 traffic excluding local subnets and domestic `.by`/`.ru` domains.
@@ -83,6 +83,11 @@ flowchart LR
   1. Primary: `VeilDNSTunnel` (`NEPacketTunnelProvider` + C++17 `DnsCore`, App Group `group.dev.shelt33r.veildns`) for full Split-DNS, Anti-Leak AAAA/SVCB/HTTPS stripping, AdBlock, and ClientHello fragmentation.
   2. Automatic Fallback: `NEDNSSettingsManager` system DoH/DoT when sideloaded without PacketTunnel entitlement.
 - **UI:** Native SwiftUI 3-tab capsule bar designed for compact 375 pt width, `monospacedDigit()`, stops refresh timers when `scenePhase != .active`, RU/EN localization.
+
+### 4.3 Windows Desktop (`desktop/`)
+- **Native Win32 + WebUI (`VeilDNS.exe`):** system tray app with local DNS proxy (`127.0.0.1:53` + `[::1]:53`), adapter DNS management, browser DoH policy toggle, and optional `UDP:443 QUIC` firewall rule.
+- **Optional WARP Tunnel (`WarpTunnel.cpp`):** dynamic `wintun.dll` integration (with one-click download into `%APPDATA%\VeilDNS\wintun.dll`), `MTU = 1280`, Split/Full IPv4 routing via `CreateIpForwardEntry2` (with automatic route cleanup on stop), and DPAPI encrypted credential storage (`WarpDesktop.cpp`).
+- **UI & Lifecycle:** 3-tab embedded WebUI (`EmbeddedUi.hpp`) with RU/EN localization, tray menu localization, and visibility-aware polling (stops when `document.hidden`).
 
 ---
 

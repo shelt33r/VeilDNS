@@ -1,7 +1,7 @@
 # VeilDNS Architecture
 
 ## Overview
-VeilDNS combines a shared **C++17 zero-allocation DNS routing core (`DnsCore`)** with platform-native frontends (Android Jetpack Compose, iOS SwiftUI, Windows Win32/WebUI) and an optional **Cloudflare WARP (WireGuard)** module on Android for bypassing evening ISP congestion.
+VeilDNS combines a shared **C++17 zero-allocation DNS routing core (`DnsCore`)** with platform-native frontends (Android Jetpack Compose, iOS SwiftUI, Windows Win32/WebUI) and an optional **Cloudflare WARP (WireGuard)** module across Android, iOS, and Windows (Wintun) for bypassing evening ISP congestion.
 
 ```
 [App DNS Queries / IPv4 Packets]
@@ -44,3 +44,9 @@ VeilDNS combines a shared **C++17 zero-allocation DNS routing core (`DnsCore`)**
 - **C++17 off-main-thread search**: `DomainsScreen` queries `NativeDnsCore.searchRules` via `Dispatchers.Default` with debounce.
 - **Lifecycle safety**: `RootScreen` stops all telemetry/log polling immediately on `ON_STOP`, `ON_PAUSE`, and `Intent.ACTION_SCREEN_OFF`.
 - **Localization**: complete EN/RU string tables in `VeilStrings.kt`.
+
+### 4. Windows Desktop (Win32 + Wintun)
+- **`LocalDnsServer`**: loopback UDP/53 proxy (`127.0.0.1:53` + `[::1]:53`) backed by `DnsCore::SplitRouter` with an AI-resolved IPv4 callback (`setAiResolvedCallback`) for dynamic WARP Split-Routing.
+- **`WarpTunnel`**: optional `wintun.dll` TUN adapter driven by `DnsCore::WarpSession` (`MTU = 1280`, Split `/32` host routes or Full `0.0.0.0/1` + `128.0.0.0/1` with endpoint bypass, all tracked and deleted via `DeleteIpForwardEntry2` on stop).
+- **`WarpDesktop`**: Cloudflare WARP API registration, Windows DPAPI credential storage (`%APPDATA%\VeilDNS\warp_creds.dpapi`), and one-click `wintun.dll` downloader.
+- **UI & Tray**: embedded 3-tab WebUI (`EmbeddedUi.hpp`) and Win32 tray menu (`main.cpp`) with RU/EN localization and visibility-aware polling (`document.hidden`).

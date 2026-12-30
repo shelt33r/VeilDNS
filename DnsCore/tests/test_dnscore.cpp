@@ -320,6 +320,56 @@ void testCApiRoundTrip() {
     veildns_destroy(h);
 }
 
+void testEdgeCasesAndWarpGuards() {
+    // 1. DNS response (QR=1) must be rejected as a query
+    uint8_t dnsResp[32] = { 0x12, 0x34, 0x81, 0x80, 0x00, 0x01 };
+    veildns::DnsQueryInfo info;
+    CHECK(!veildns::parseDnsMessage(dnsResp, sizeof(dnsResp), info));
+
+    // 2. Fragmented IPv4 packet (MF bit set) must be rejected
+    uint8_t pkt[512];
+    size_t pktLen = buildIpv4UdpDnsPacket(pkt, 0x1111, "example.com", veildns::kDnsTypeA);
+    pkt[6] = 0x20; // MF=1
+    CHECK(!veildns::parseIpUdpDnsQuery(pkt, pktLen, info));
+
+    // 3. QTYPE = ANY (255) on AI domain must trigger BlockAntiLeak
+    veildns::SplitRouter router(64);
+    router.loadDefaultAiDomains();
+    veildns::RouterConfig cfg;
+    cfg.aiSplitEnabled = true;
+    cfg.antiLeakEnabled = true;
+    router.setConfig(cfg);
+    pktLen = buildIpv4UdpDnsPacket(pkt, 0x2222, "chatgpt.com", veildns::kDnsTypeANY);
+    uint8_t out[512] = {};
+    size_t outLen = 0;
+    CHECK(router.processIpPacket(pkt, pktLen, 1000, out, sizeof(out), outLen, &info) == veildns::RouteAction::BlockAntiLeak);
+    CHECK(outLen > 0);
+
+    // 4. Null-handle C API safely zeroes out-params
+    outLen = 999;
+    uint16_t qtype = 99;
+    char dom[64] = "stale";
+    CHECK(veildns_process_ip_packet(nullptr, pkt, pktLen, 1000, out, sizeof(out), &outLen, dom, sizeof(dom), &qtype) == VEILDNS_ACTION_DROP);
+    CHECK(outLen == 0);
+    CHECK(qtype == 0);
+    CHECK(dom[0] == '\0');
+
+    // 5. WARP keygen clamping & encryptTransport null-input safety
+    uint8_t seed[32] = {};
+    for (int i = 0; i < 32; ++i) seed[i] = static_cast<uint8_t>(i + 1);
+    uint8_t priv[32] = {}, pub[32] = {}, peer[32] = {}, res[3] = {0, 0, 0};
+    veildns_warp_generate_keypair(seed, priv, pub);
+    CHECK((priv[0] & 7u) == 0);
+    CHECK((priv[31] & 128u) == 0);
+    CHECK((priv[31] & 64u) != 0);
+    std::memcpy(peer, pub, 32);
+    VeilWarpHandle wh = veildns_warp_create(priv, peer, res);
+    CHECK(wh != nullptr);
+    uint8_t wgOut[256] = {};
+    CHECK(veildns_warp_encrypt_transport(wh, nullptr, 32, wgOut, sizeof(wgOut)) == 0);
+    veildns_warp_destroy(wh);
+}
+
 } // namespace
 
 int main() {
@@ -330,6 +380,7 @@ int main() {
     testTlsClientHelloFragmentation();
     testLruCacheTtlAndEviction();
     testCApiRoundTrip();
+    testEdgeCasesAndWarpGuards();
 
     std::printf("DnsCore unit tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

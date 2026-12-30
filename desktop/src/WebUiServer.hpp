@@ -2,6 +2,7 @@
 
 #include "DesktopConfig.hpp"
 #include "LocalDnsServer.hpp"
+#include "WarpTunnel.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -30,11 +31,14 @@ private:
     std::string routeRequest(const std::string& method, const std::string& path, const std::string& body, std::string& outContentType);
 
     std::string buildStateJson(bool includeLogs);
+    std::string buildWarpStatusJson() const;
     std::string loadExtraRules(const std::string& subDir, const std::vector<ListSource>& sources);
     void reloadCoreRules();
+    void syncWarpTunnelLocked();
 
     DesktopConfig& config_;
     LocalDnsServer& dnsServer_;
+    veildns::desktop::WarpTunnel warpTunnel_;
     std::mutex stateMutex_;
 
     std::atomic<bool> running_{false};

@@ -66,12 +66,17 @@ private:
     void detach(uint32_t idx);
     void pushFront(uint32_t idx);
     uint32_t findSlot(uint64_t hash, std::string_view domain, uint16_t qtype, uint16_t qclass) const;
+    void hashInsert(uint64_t hash, uint32_t slotIdx);
+    void hashRemove(uint64_t hash, uint32_t slotIdx);
 
     size_t capacity_ = 0;
     size_t count_ = 0;
     uint32_t head_ = kInvalidIndex;
     uint32_t tail_ = kInvalidIndex;
+    uint32_t freeHead_ = kInvalidIndex;
+    uint32_t hashMask_ = 0;
     std::vector<Slot> slots_;
+    std::vector<uint32_t> hashTable_;
 };
 
 } // namespace veildns

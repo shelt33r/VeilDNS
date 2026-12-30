@@ -22,51 +22,43 @@ class NativeDnsCore(cacheCapacity: Int = 2048) {
     val isAvailable: Boolean
         get() = handle != 0L
 
-    @Synchronized
     fun setFlags(
         adBlockEnabled: Boolean,
         aiSplitEnabled: Boolean,
         antiLeakEnabled: Boolean,
         tlsFragmentEnabled: Boolean,
         tlsFragmentSize: Int
-    ) {
+    ) = handleLock.write {
         if (handle != 0L) {
             nativeSetFlags(handle, adBlockEnabled, aiSplitEnabled, antiLeakEnabled, tlsFragmentEnabled, tlsFragmentSize)
         }
     }
 
-    @Synchronized
-    fun setLoggingEnabled(enabled: Boolean) {
+    fun setLoggingEnabled(enabled: Boolean) = handleLock.write {
         if (handle != 0L) nativeSetLoggingEnabled(handle, enabled)
     }
 
-    @Synchronized
-    fun setAiDomainsText(text: String) {
+    fun setAiDomainsText(text: String) = handleLock.write {
         if (handle != 0L) nativeSetAiDomainsText(handle, text)
     }
 
-    @Synchronized
-    fun setWhitelistText(text: String) {
+    fun setWhitelistText(text: String) = handleLock.write {
         if (handle != 0L) nativeSetWhitelistText(handle, text)
     }
 
-    @Synchronized
-    fun clearAdBlock() {
+    fun clearAdBlock() = handleLock.write {
         if (handle != 0L) nativeClearAdBlock(handle)
     }
 
-    @Synchronized
-    fun addAdBlockRulesText(text: String): Int {
-        return if (handle != 0L) nativeAddAdBlockRulesText(handle, text) else 0
+    fun addAdBlockRulesText(text: String): Int = handleLock.write {
+        if (handle != 0L) nativeAddAdBlockRulesText(handle, text) else 0
     }
 
-    @Synchronized
-    fun finalizeAdBlock() {
+    fun finalizeAdBlock() = handleLock.write {
         if (handle != 0L) nativeFinalizeAdBlock(handle)
     }
 
-    @Synchronized
-    fun addQuickRule(listType: Int, domain: String) {
+    fun addQuickRule(listType: Int, domain: String) = handleLock.write {
         if (handle != 0L) nativeAddQuickRule(handle, listType, domain)
     }
 
@@ -96,8 +88,7 @@ class NativeDnsCore(cacheCapacity: Int = 2048) {
         nativeCachePut(h, domain, qtype, qclass, dnsResp, dnsRespLen, ttlSec, nowSec)
     }
 
-    @Synchronized
-    fun clearCache() {
+    fun clearCache() = handleLock.write {
         handleLock.read {
             if (handle != 0L) nativeCacheClear(handle)
         }

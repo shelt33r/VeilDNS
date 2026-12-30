@@ -522,11 +522,17 @@ bool loadConfigFromDisk(DesktopConfig& outCfg) {
 }
 
 bool saveConfigToDisk(const DesktopConfig& cfg) {
-    std::ofstream ofs(configFilePath(), std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) return false;
+    const std::string target = configFilePath();
+    const std::string tmp = target + ".tmp";
     const std::string json = configToJson(cfg);
-    ofs.write(json.data(), static_cast<std::streamsize>(json.size()));
-    return ofs.good();
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) return false;
+        ofs.write(json.data(), static_cast<std::streamsize>(json.size()));
+        ofs.flush();
+        if (!ofs.good()) return false;
+    }
+    return MoveFileExA(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 }
 
 } // namespace desktop
