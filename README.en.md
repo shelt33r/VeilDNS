@@ -27,7 +27,7 @@ Cross-platform local DNS router, ad blocker, and smart split-DNS (DoH / DoT) wit
 - **AdBlock filter lists**: AdGuard DNS Filter, OISD Small, StevenBlack Hosts + custom rules.
 - **Battery-friendly logging**: fixed 200-entry RAM ring buffer, polled only while the Logs tab is active, plus a toggle to disable DNS logging completely.
 - **Android**: `VpnService` routing only `10.111.111.1/32` (minimal battery impact), per-app Split Tunneling, `QuickSettingsTileService`, Jetpack Compose Material 3 (RU/EN, OLED).
-- **iOS**: dual-mode `PacketTunnel Extension` (full C++17 `DnsCore`) + automatic `NEDNSSettingsManager` DoH/DoT fallback for sideloaded builds.
+- **iOS**: `PacketTunnel Extension` (full mode with C++17 `DnsCore`, AdBlock, Split-DNS, and WARP — requires a certificate with `packet-tunnel-provider` and `App Group`), `NEDNSSettingsManager` fallback (requires `dns-settings`), and built-in **`.mobileconfig` (Encrypted DNS) export** that works with free/sideload certificates without restricted Apple entitlements.
 - **Windows Desktop**: native `VeilDNS.exe` (no Electron or .NET) with system tray, local DNS proxy (`127.0.0.1:53` + `[::1]:53`), **Wintun** tunnel support for WARP, adapter selector, browser DoH policy toggle, optional `UDP:443 QUIC` firewall blocking, and deduplicated quick rules with active-list highlighting in logs.
 - **Unified config format**: copy/paste JSON or `veildns://<base64>` compatible across Android, iOS, and Windows.
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct HomeView: View {
     @EnvironmentObject private var controller: DnsController
@@ -6,6 +7,8 @@ struct HomeView: View {
     @State private var diagOut = ""
     @State private var testDomainInput = ""
     @State private var testDomainOut = ""
+    @State private var mobileConfigUrl: URL? = nil
+    @State private var showShareSheet = false
     private var s: VeilStrings { VeilStrings(controller.config.language) }
     private var oled: Bool { controller.config.oledMode }
 
@@ -91,6 +94,27 @@ struct HomeView: View {
                             .background(VeilTheme.aiBlue.opacity(0.16))
                             .cornerRadius(8)
                         }
+                        Button(s.isRu ? "Экспорт .mobileconfig (DoH)" : "Export .mobileconfig (DoH)") {
+                            let target = controller.config.activeAiUpstream().protocolType != .system
+                                ? controller.config.activeAiUpstream()
+                                : controller.config.activeDefaultUpstream()
+                            if let url = MobileConfigGenerator.generate(for: target) {
+                                mobileConfigUrl = url
+                                showShareSheet = true
+                            } else {
+                                controller.showBanner(s.isRu ? "Выберите DoH/DoT сервер" : "Select a DoH/DoT server")
+                            }
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(VeilTheme.activeGreen)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(VeilTheme.activeGreen.opacity(0.16))
+                        .cornerRadius(8)
+                        Text(s.isRu ? "Сохраните → откройте в «Файлах» → Настройки → VPN" : "Save → open in Files → Settings → VPN")
+                            .font(.system(size: 10))
+                            .foregroundColor(VeilTheme.secondaryText)
+                            .multilineTextAlignment(.center)
                     }
 
                     if !controller.lastErrorText.isEmpty {
@@ -313,6 +337,11 @@ struct HomeView: View {
             .padding(.top, 12)
             .padding(.bottom, 96)
         }
+        .sheet(isPresented: $showShareSheet) {
+            if let url = mobileConfigUrl {
+                VeilShareSheet(items: [url])
+            }
+        }
     }
 
     private func statBox(_ label: String, value: UInt64, color: Color) -> some View {
@@ -329,4 +358,14 @@ struct HomeView: View {
         .padding(12)
         .veilCard(oled: oled)
     }
+}
+
+private struct VeilShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

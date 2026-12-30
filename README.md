@@ -27,7 +27,7 @@
 - **Списки AdBlock**: AdGuard DNS Filter, OISD Small, StevenBlack Hosts + ручные правила.
 - **Экономия ресурсов**: живой лог DNS в кольцевом буфере RAM (200 записей), опрашивается только при открытой вкладке «Журнал», плюс тумблер полного отключения журналирования.
 - **Android**: локальный `VpnService` (только `10.111.111.1/32`, минимальный расход АКБ), Split Tunneling, `QuickSettingsTileService`, Jetpack Compose Material 3 (RU/EN, OLED).
-- **iOS**: двухрежимная архитектура — `PacketTunnel Extension` (полный режим с C++17 `DnsCore`) + автоматический fallback на системный `NEDNSSettingsManager` при sideloading без entitlement.
+- **iOS**: `PacketTunnel Extension` (полный режим с C++17 `DnsCore`, AdBlock, Split-DNS и WARP — нужен сертификат с `packet-tunnel-provider` и `App Group`), системный fallback `NEDNSSettingsManager` (нужен `dns-settings`) и встроенный **экспорт `.mobileconfig` (Encrypted DNS)** для работы с бесплатными / sideload-сертификатами без специальных Apple entitlements.
 - **Windows Desktop**: нативный `VeilDNS.exe` (без Electron и .NET) с системным треем, локальным DNS-прокси (`127.0.0.1:53` + `[::1]:53`), поддержкой туннеля **Wintun** для WARP, выбором сетевого адаптера, политикой отключения DoH браузеров, опциональной блокировкой `UDP:443 QUIC` и дедупликацией быстрых правил с подсветкой активного списка в логах.
 - **Единый конфиг**: «Копировать конфиг» / «Вставить конфиг» (`veildns://<base64>` / JSON), совместимый между Android, iOS и Windows.
 
